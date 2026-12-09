@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core security primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'uktradewithus@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Super Admin' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isActiveUser() {
+      return isBootstrappedSuperAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+      );
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'siteIds', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'role', 'siteIds', 'vendorId', 'subVendorId', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.role in ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor']
+        && data.siteIds is list && data.siteIds.size() <= 100
+        && (data.siteIds.size() == 0 || data.siteIds[0] is string)
+        && (!('vendorId' in data) || data.vendorId == null || isValidId(data.vendorId))
+        && (!('subVendorId' in data) || data.subVendorId == null || isValidId(data.subVendorId))
+        && data.active is bool;
+    }
+
+    function isValidConnectionTest(data) {
+      return data.keys().hasAll(['title', 'message', 'counter', 'sourceLabel', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'message', 'counter', 'sourceLabel', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.counter is int && data.counter >= 1 && data.counter <= 100000
+        && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 80;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            request.auth.uid == userId &&
+            isBootstrappedSuperAdmin() &&
+            incoming().role == 'Super Admin' &&
+            incoming().active == true
+          )
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isSuperAdmin();
+      allow delete: if isSuperAdmin() && isValidId(userId) && request.auth.uid != userId;
+    }
+
+    match /system_connection_tests/{docId} {
+      allow get: if isActiveUser() && isValidId(docId);
+      allow list: if isActiveUser() && resource.data.counter is int;
+      allow create: if isActiveUser()
+        && isValidId(docId)
+        && isValidConnectionTest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isActiveUser()
+        && isValidId(docId)
+        && isValidConnectionTest(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'counter', 'sourceLabel', 'updatedAt']);
+      allow delete: if isActiveUser() && isValidId(docId);
+    }
+  }
+}

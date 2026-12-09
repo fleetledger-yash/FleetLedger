@@ -1,0 +1,133 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authorized application user profile with RBAC role, site scope, and activation flag.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Full display name of the user.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the user.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "description": "Assigned RBAC role.",
+          "enum": [
+            "Super Admin",
+            "Operations Admin",
+            "Site Manager",
+            "Accounts / Finance Team",
+            "Vendor",
+            "Sub-Vendor"
+          ]
+        },
+        "siteIds": {
+          "type": "array",
+          "description": "List of site IDs the user is permitted to access."
+        },
+        "vendorId": {
+          "type": "string",
+          "description": "Optional linked vendor document ID."
+        },
+        "subVendorId": {
+          "type": "string",
+          "description": "Optional linked sub-vendor document ID."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the account is currently active."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp."
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "role",
+        "siteIds",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SystemConnectionTest": {
+      "title": "SystemConnectionTest",
+      "description": "Isolated diagnostic record used to verify Cloud Firestore CRUD and real-time onSnapshot listeners.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "counter": {
+          "type": "integer"
+        },
+        "sourceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "title",
+        "message",
+        "counter",
+        "sourceLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "User profiles keyed by Firebase Auth UID for role-based access control."
+    },
+    "/system_connection_tests/{docId}": {
+      "schema": {
+        "$ref": "#/entities/SystemConnectionTest"
+      },
+      "description": "Diagnostic documents for verifying live Firestore synchronization in Settings."
+    }
+  }
+}
