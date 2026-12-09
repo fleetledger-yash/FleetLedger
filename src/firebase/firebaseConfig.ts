@@ -16,6 +16,32 @@ export interface FirebaseConfigValidation {
   functionsRegion: string;
 }
 
+declare global {
+  interface Window {
+    __APP_ENV__?: Record<string, string | undefined>;
+  }
+}
+
+function cleanEnvValue(val: string | undefined): string | undefined {
+  if (!val) return undefined;
+  const cleaned = val.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  return cleaned || undefined;
+}
+
+function readEnv(key: string): string | undefined {
+  const buildVal = cleanEnvValue((import.meta.env as Record<string, string | undefined>)[key]);
+  if (buildVal && !isPlaceholderOrEmpty(buildVal)) {
+    return buildVal;
+  }
+  if (typeof window !== 'undefined') {
+    const runtimeVal = cleanEnvValue(window.__APP_ENV__?.[key]);
+    if (runtimeVal) {
+      return runtimeVal;
+    }
+  }
+  return buildVal;
+}
+
 interface RequiredEnvMapping {
   envKey: string;
   configKey: keyof FirebaseOptions;
@@ -26,32 +52,32 @@ const REQUIRED_ENV_VARS: RequiredEnvMapping[] = [
   {
     envKey: 'VITE_FIREBASE_API_KEY',
     configKey: 'apiKey',
-    value: import.meta.env.VITE_FIREBASE_API_KEY,
+    value: readEnv('VITE_FIREBASE_API_KEY'),
   },
   {
     envKey: 'VITE_FIREBASE_AUTH_DOMAIN',
     configKey: 'authDomain',
-    value: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+    value: readEnv('VITE_FIREBASE_AUTH_DOMAIN'),
   },
   {
     envKey: 'VITE_FIREBASE_PROJECT_ID',
     configKey: 'projectId',
-    value: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+    value: readEnv('VITE_FIREBASE_PROJECT_ID'),
   },
   {
     envKey: 'VITE_FIREBASE_STORAGE_BUCKET',
     configKey: 'storageBucket',
-    value: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+    value: readEnv('VITE_FIREBASE_STORAGE_BUCKET'),
   },
   {
     envKey: 'VITE_FIREBASE_MESSAGING_SENDER_ID',
     configKey: 'messagingSenderId',
-    value: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    value: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID'),
   },
   {
     envKey: 'VITE_FIREBASE_APP_ID',
     configKey: 'appId',
-    value: import.meta.env.VITE_FIREBASE_APP_ID,
+    value: readEnv('VITE_FIREBASE_APP_ID'),
   },
 ];
 
@@ -76,24 +102,23 @@ const validationError = isConfigured
   ? null
   : `Firebase is not configured. Missing required environment variables: ${missingEnvVars.join(', ')}.`;
 
-const optionalDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || null;
-const functionsRegion = import.meta.env.VITE_FIREBASE_FUNCTIONS_REGION?.trim() || 'asia-south1';
+const optionalDatabaseId = readEnv('VITE_FIREBASE_DATABASE_ID') || null;
+const functionsRegion = readEnv('VITE_FIREBASE_FUNCTIONS_REGION') || 'asia-south1';
 
 let firebaseAppInstance: FirebaseApp | null = null;
 let initError: string | null = null;
 
 if (isConfigured) {
   try {
+    const measurementId = readEnv('VITE_FIREBASE_MEASUREMENT_ID');
     const firebaseConfig: FirebaseOptions = {
-      apiKey: import.meta.env.VITE_FIREBASE_API_KEY!.trim(),
-      authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN!.trim(),
-      projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID!.trim(),
-      storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET!.trim(),
-      messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID!.trim(),
-      appId: import.meta.env.VITE_FIREBASE_APP_ID!.trim(),
-      ...(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim()
-        ? { measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID.trim() }
-        : {}),
+      apiKey: readEnv('VITE_FIREBASE_API_KEY')!,
+      authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN')!,
+      projectId: readEnv('VITE_FIREBASE_PROJECT_ID')!,
+      storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET')!,
+      messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID')!,
+      appId: readEnv('VITE_FIREBASE_APP_ID')!,
+      ...(measurementId ? { measurementId } : {}),
     };
 
     // Prevent duplicate Firebase app initialization across HMR / re-renders
@@ -115,7 +140,7 @@ export const firebaseConfigStatus: FirebaseConfigValidation = {
     : initError || !firebaseAppInstance
       ? 'initialization_error'
       : 'configured_initialized',
-  projectId: isConfigured ? import.meta.env.VITE_FIREBASE_PROJECT_ID!.trim() : null,
+  projectId: isConfigured ? readEnv('VITE_FIREBASE_PROJECT_ID') ?? null : null,
   databaseId: optionalDatabaseId,
   functionsRegion,
 };
