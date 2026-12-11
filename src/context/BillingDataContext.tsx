@@ -1,17 +1,20 @@
 import { ReactNode, createContext, useContext, useEffect, useState } from 'react';
 import {
   DEMO_INVOICES,
+  DEMO_RATE_CARDS,
   DEMO_RATE_SLABS,
   DEMO_SUB_VENDOR_BILLS,
 } from '../data/demoData';
 import {
   ClientInvoiceRecord,
+  RateCardRecord,
   RateSlabRecord,
   SubVendorBillRecord,
 } from '../types/models';
 
 const STORAGE_KEYS = {
   rateSlabs: 'fleetledger_rate_slabs_v1',
+  rateCards: 'fleetledger_rate_cards_v1',
   invoices: 'fleetledger_invoices_v1',
   subVendorBills: 'fleetledger_subvendor_bills_v1',
 };
@@ -30,6 +33,8 @@ function readFromStorage<T>(key: string, fallback: T): T {
 interface BillingDataContextValue {
   rateSlabs: RateSlabRecord[];
   setRateSlabs: React.Dispatch<React.SetStateAction<RateSlabRecord[]>>;
+  rateCards: RateCardRecord[];
+  setRateCards: React.Dispatch<React.SetStateAction<RateCardRecord[]>>;
   invoices: ClientInvoiceRecord[];
   setInvoices: React.Dispatch<React.SetStateAction<ClientInvoiceRecord[]>>;
   subVendorBills: SubVendorBillRecord[];
@@ -39,12 +44,44 @@ interface BillingDataContextValue {
 const BillingDataContext = createContext<BillingDataContextValue | null>(null);
 
 function normalizeSlabRecord(slab: RateSlabRecord): RateSlabRecord {
-  const clientRates = slab.clientRates ?? { fixedAmount: null, extraKmRate: null };
-  const vendorRates = slab.vendorRates ?? { fixedAmount: null, extraKmRate: null };
-  const subVendorRates = slab.subVendorRates ?? { fixedAmount: null, extraKmRate: null };
+  const clientRates = {
+    fixedAmount: slab.clientRates?.fixedAmount ?? null,
+    extraKmRate: slab.clientRates?.extraKmRate ?? null,
+    guardRouteAmount: slab.clientRates?.guardRouteAmount ?? null,
+  };
+  const vendorRates = {
+    fixedAmount: slab.vendorRates?.fixedAmount ?? null,
+    extraKmRate: slab.vendorRates?.extraKmRate ?? null,
+    guardRouteAmount: slab.vendorRates?.guardRouteAmount ?? null,
+  };
+  const subVendorRates = {
+    fixedAmount: slab.subVendorRates?.fixedAmount ?? null,
+    extraKmRate: slab.subVendorRates?.extraKmRate ?? null,
+    guardRouteAmount: slab.subVendorRates?.guardRouteAmount ?? null,
+  };
   const defaultTypes = ['Sedan', 'SUV', 'Hatchback', 'Tempo Traveller'];
 
-  let cabTypeRates = Array.isArray(slab.cabTypeRates) ? slab.cabTypeRates : [];
+  let cabTypeRates = Array.isArray(slab.cabTypeRates)
+    ? slab.cabTypeRates.map((entry) => ({
+        cabType: entry.cabType,
+        clientRates: {
+          fixedAmount: entry.clientRates?.fixedAmount ?? null,
+          extraKmRate: entry.clientRates?.extraKmRate ?? null,
+          guardRouteAmount: entry.clientRates?.guardRouteAmount ?? null,
+        },
+        vendorRates: {
+          fixedAmount: entry.vendorRates?.fixedAmount ?? null,
+          extraKmRate: entry.vendorRates?.extraKmRate ?? null,
+          guardRouteAmount: entry.vendorRates?.guardRouteAmount ?? null,
+        },
+        subVendorRates: {
+          fixedAmount: entry.subVendorRates?.fixedAmount ?? null,
+          extraKmRate: entry.subVendorRates?.extraKmRate ?? null,
+          guardRouteAmount: entry.subVendorRates?.guardRouteAmount ?? null,
+        },
+      }))
+    : [];
+
   if (cabTypeRates.length === 0) {
     const typesToSeed = defaultTypes.includes(slab.cabCategory)
       ? defaultTypes
@@ -54,9 +91,9 @@ function normalizeSlabRecord(slab: RateSlabRecord): RateSlabRecord {
         ? { cabType, clientRates, vendorRates, subVendorRates }
         : {
             cabType,
-            clientRates: { fixedAmount: null, extraKmRate: null },
-            vendorRates: { fixedAmount: null, extraKmRate: null },
-            subVendorRates: { fixedAmount: null, extraKmRate: null },
+            clientRates: { fixedAmount: null, extraKmRate: null, guardRouteAmount: null },
+            vendorRates: { fixedAmount: null, extraKmRate: null, guardRouteAmount: null },
+            subVendorRates: { fixedAmount: null, extraKmRate: null, guardRouteAmount: null },
           }
     );
   }
@@ -76,6 +113,9 @@ export function BillingDataProvider({ children }: { children: ReactNode }) {
       normalizeSlabRecord
     )
   );
+  const [rateCards, setRateCards] = useState<RateCardRecord[]>(() =>
+    readFromStorage<RateCardRecord[]>(STORAGE_KEYS.rateCards, DEMO_RATE_CARDS)
+  );
   const [invoices, setInvoices] = useState<ClientInvoiceRecord[]>(() =>
     readFromStorage<ClientInvoiceRecord[]>(STORAGE_KEYS.invoices, DEMO_INVOICES)
   );
@@ -93,6 +133,14 @@ export function BillingDataProvider({ children }: { children: ReactNode }) {
       // Ignore storage quota errors
     }
   }, [rateSlabs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEYS.rateCards, JSON.stringify(rateCards));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [rateCards]);
 
   useEffect(() => {
     try {
@@ -118,6 +166,8 @@ export function BillingDataProvider({ children }: { children: ReactNode }) {
       value={{
         rateSlabs,
         setRateSlabs,
+        rateCards,
+        setRateCards,
         invoices,
         setInvoices,
         subVendorBills,

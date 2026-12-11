@@ -9,6 +9,7 @@ import {
   DEMO_SUB_VENDORS,
   DEMO_VENDORS,
 } from '../../data/demoData';
+import { usePermissions } from '../../security/usePermissions';
 import {
   ClientInvoiceRecord,
   RateTierType,
@@ -52,9 +53,25 @@ export function PrepareInvoiceModal({
   onGenerated,
 }: PrepareInvoiceModalProps) {
   const { rateSlabs, setRateSlabs, setInvoices, setSubVendorBills } = useBillingData();
+  const { can, canSite } = usePermissions();
+
+  const permittedSites = useMemo(
+    () => DEMO_SITES.filter((s) => canSite(s.siteName)),
+    [canSite]
+  );
+
+  const allowedRateTiers = useMemo(
+    () =>
+      RATE_TIERS.filter((tier) =>
+        tier.id === 'client' ? can('client_invoices', 'create') : can('vendor_bills', 'create')
+      ),
+    [can]
+  );
 
   const [rateTier, setRateTier] = useState<RateTierType>(defaultRateTier);
-  const [siteName, setSiteName] = useState<string>(DEMO_SITES[0].siteName);
+  const [siteName, setSiteName] = useState<string>(
+    permittedSites[0]?.siteName ?? DEMO_SITES[0].siteName
+  );
   const [partyName, setPartyName] = useState<string>(DEMO_CLIENTS[0].clientName);
   const [selectedSlabId, setSelectedSlabId] = useState<string>(rateSlabs[0]?.id ?? '');
   const [selectedCabType, setSelectedCabType] = useState<string>('Sedan');
@@ -62,6 +79,7 @@ export function PrepareInvoiceModal({
   const [fixedAmountInput, setFixedAmountInput] = useState<string>('');
   const [extraKmRateInput, setExtraKmRateInput] = useState<string>('');
   const [includedKmInput, setIncludedKmInput] = useState<string>('');
+  const [guardRouteAmountInput, setGuardRouteAmountInput] = useState<string>('');
   const [saveBackToSlab, setSaveBackToSlab] = useState<boolean>(false);
 
   const [usageMode, setUsageMode] = useState<'trips' | 'summary'>('trips');
@@ -70,6 +88,7 @@ export function PrepareInvoiceModal({
   const [manualTotalKm, setManualTotalKm] = useState<string>('480');
   const [manualExtraKm, setManualExtraKm] = useState<string>('80');
   const [manualTollCharges, setManualTollCharges] = useState<string>('0');
+  const [manualGuardRouteCount, setManualGuardRouteCount] = useState<string>('0');
 
   const [billingPeriod, setBillingPeriod] = useState<string>('Dec 2026');
   const [dueDate, setDueDate] = useState<string>('2026-12-31');
@@ -78,25 +97,36 @@ export function PrepareInvoiceModal({
 
   const partyOptions = useMemo(() => {
     if (rateTier === 'client') {
-      return DEMO_CLIENTS.map((c) => ({ id: c.id, name: c.clientName }));
+      return DEMO_CLIENTS.filter((c) => c.operatingSites.some((s) => canSite(s))).map((c) => ({
+        id: c.id,
+        name: c.clientName,
+      }));
     }
     if (rateTier === 'vendor') {
-      return DEMO_VENDORS.map((v) => ({ id: v.id, name: v.vendorName }));
+      return DEMO_VENDORS.filter((v) => v.linkedSites.some((s) => canSite(s))).map((v) => ({
+        id: v.id,
+        name: v.vendorName,
+      }));
     }
-    return DEMO_SUB_VENDORS.map((sv) => ({ id: sv.id, name: sv.subVendorName }));
-  }, [rateTier]);
+    return DEMO_SUB_VENDORS.filter((sv) => sv.permittedSites.some((s) => canSite(s))).map((sv) => ({
+      id: sv.id,
+      name: sv.subVendorName,
+    }));
+  }, [rateTier, canSite]);
 
   const orderedSlabs = useMemo(() => {
-    return [...rateSlabs].sort((a, b) => {
-      const aMatchesSite = a.siteName === siteName ? 0 : 1;
-      const bMatchesSite = b.siteName === siteName ? 0 : 1;
-      return aMatchesSite - bMatchesSite;
-    });
-  }, [rateSlabs, siteName]);
+    return rateSlabs
+      .filter((s) => canSite(s.siteName))
+      .sort((a, b) => {
+        const aMatchesSite = a.siteName === siteName ? 0 : 1;
+        const bMatchesSite = b.siteName === siteName ? 0 : 1;
+        return aMatchesSite - bMatchesSite;
+      });
+  }, [rateSlabs, siteName, canSite]);
 
   const selectedSlab = useMemo(
-    () => rateSlabs.find((s) => s.id === selectedSlabId) ?? orderedSlabs[0] ?? null,
-    [rateSlabs, selectedSlabId, orderedSlabs]
+    () => orderedSlabs.find((s) => s.id === selectedSlabId) ?? orderedSlabs[0] ?? null,
+    [selectedSlabId, orderedSlabs]
   );
 
   const availableCabTypes = useMemo(() => {
@@ -108,8 +138,8 @@ export function PrepareInvoiceModal({
   }, [selectedSlab]);
 
   const siteTrips = useMemo(
-    () => DEMO_FINAL_TRIPS.filter((t) => t.site === siteName),
-    [siteName]
+    () => DEMO_FINAL_TRIPS.filter((t) => t.site === siteName && canSite(t.site)),
+    [siteName, canSite]
   );
 
   const cabCategoryByNumber = useMemo(() => {
@@ -123,11 +153,15 @@ export function PrepareInvoiceModal({
   // Reset form defaults when modal opens
   useEffect(() => {
     if (!open) return;
-    setRateTier(defaultRateTier);
-    const defaultSite = DEMO_SITES[0].siteName;
+    const validDefaultTier = allowedRateTiers.some((t) => t.id === defaultRateTier)
+      ? defaultRateTier
+      : allowedRateTiers[0]?.id ?? defaultRateTier;
+    setRateTier(validDefaultTier);
+    const defaultSite = permittedSites[0]?.siteName ?? DEMO_SITES[0].siteName;
     setSiteName(defaultSite);
+    setInitialStatus('Draft');
     const matchingSlab =
-      rateSlabs.find((s) => s.siteName === defaultSite) ?? rateSlabs[0] ?? null;
+      orderedSlabs.find((s) => s.siteName === defaultSite) ?? orderedSlabs[0] ?? null;
     if (matchingSlab) {
       setSelectedSlabId(matchingSlab.id);
       const firstConfiguredCab =
@@ -136,7 +170,7 @@ export function PrepareInvoiceModal({
         'Sedan';
       setSelectedCabType(firstConfiguredCab);
     }
-  }, [open, defaultRateTier, rateSlabs]);
+  }, [open, defaultRateTier, allowedRateTiers, permittedSites, orderedSlabs]);
 
   // Keep party selection aligned with chosen rate tier
   useEffect(() => {
@@ -187,6 +221,11 @@ export function PrepareInvoiceModal({
     setExtraKmRateInput(
       tierRates.extraKmRate !== null ? String(tierRates.extraKmRate) : ''
     );
+    setGuardRouteAmountInput(
+      tierRates.guardRouteAmount !== null && tierRates.guardRouteAmount !== undefined
+        ? String(tierRates.guardRouteAmount)
+        : ''
+    );
     const parsedMaxKm = parseNumericInput(selectedSlab.maxKm);
     setIncludedKmInput(parsedMaxKm !== null ? String(parsedMaxKm) : '0');
     setSaveBackToSlab(!hasConfiguredRates(tierRates));
@@ -205,6 +244,10 @@ export function PrepareInvoiceModal({
       fixedAmount: parseNumericInput(fixedAmountInput) ?? 0,
       extraKmRate: parseNumericInput(extraKmRateInput) ?? 0,
       includedKmLimit: parseNumericInput(includedKmInput) ?? 0,
+      guardRouteAmount: parseNumericInput(guardRouteAmountInput) ?? 0,
+      ...(usageMode === 'summary'
+        ? { guardRouteCount: parseNumericInput(manualGuardRouteCount) ?? 0 }
+        : {}),
       gstPercent: parseNumericInput(gstPercent) ?? 0,
       mode: usageMode,
       selectedTrips,
@@ -219,6 +262,8 @@ export function PrepareInvoiceModal({
     fixedAmountInput,
     extraKmRateInput,
     includedKmInput,
+    guardRouteAmountInput,
+    manualGuardRouteCount,
     gstPercent,
     usageMode,
     selectedTrips,
@@ -234,7 +279,28 @@ export function PrepareInvoiceModal({
     );
   };
 
+  const tierModule = rateTier === 'client' ? 'client_invoices' : 'vendor_bills';
+  const canIssueDocument = can(tierModule, 'issue');
+
   const handleGenerate = () => {
+    if (!can(tierModule, 'create') || !canSite(siteName)) {
+      onToast({
+        type: 'error',
+        title: 'Access denied',
+        message: 'You do not have permission to generate billing documents for this site or tier.',
+      });
+      return;
+    }
+
+    if (initialStatus === 'Issued (Locked)' && !canIssueDocument) {
+      onToast({
+        type: 'error',
+        title: 'Issue permission required',
+        message: 'Your role cannot lock/issue documents directly.',
+      });
+      return;
+    }
+
     if (!selectedSlab || !calculation) {
       onToast({
         type: 'error',
@@ -251,11 +317,12 @@ export function PrepareInvoiceModal({
 
     const fixedNum = parseNumericInput(fixedAmountInput);
     const extraNum = parseNumericInput(extraKmRateInput);
-    if (fixedNum === null && extraNum === null) {
+    const guardNum = parseNumericInput(guardRouteAmountInput);
+    if (fixedNum === null && extraNum === null && guardNum === null) {
       onToast({
         type: 'error',
         title: 'Rates not entered',
-        message: `Enter at least a Fixed Amount or Extra KM Rate for ${selectedCabType} (${getRateTierLabel(rateTier)}).`,
+        message: `Enter at least a Fixed Amount, Extra KM Rate, or Guard Route rate for ${selectedCabType} (${getRateTierLabel(rateTier)}).`,
       });
       return;
     }
@@ -269,14 +336,15 @@ export function PrepareInvoiceModal({
       return;
     }
 
-    // Save rates back to the selected slab & cab type if requested
-    if (saveBackToSlab) {
+    // Save rates back to the selected slab & cab type only if authorized
+    if (saveBackToSlab && can('rate_cards', 'update')) {
       setRateSlabs((prev) =>
         prev.map((slab) => {
           if (slab.id !== selectedSlab.id) return slab;
           const updatedTier = {
             fixedAmount: fixedNum,
             extraKmRate: extraNum,
+            guardRouteAmount: guardNum,
           };
           const currentList =
             slab.cabTypeRates && slab.cabTypeRates.length > 0
@@ -399,7 +467,7 @@ export function PrepareInvoiceModal({
             01. Choose Which Slab Rates to Apply
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 bg-slate-100 rounded-lg">
-            {RATE_TIERS.map((tier) => {
+            {allowedRateTiers.map((tier) => {
               const active = rateTier === tier.id;
               return (
                 <button
@@ -431,7 +499,7 @@ export function PrepareInvoiceModal({
               onChange={(e) => setSiteName(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
-              {DEMO_SITES.map((s) => (
+              {permittedSites.map((s) => (
                 <option key={s.id} value={s.siteName}>
                   {s.siteName}
                 </option>
@@ -517,7 +585,7 @@ export function PrepareInvoiceModal({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Fixed Package Amount (₹)
@@ -557,6 +625,20 @@ export function PrepareInvoiceModal({
                 onChange={(e) => setIncludedKmInput(e.target.value)}
                 placeholder="e.g. 40"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-teal-800 mb-1">
+                Guard Route (₹ / Roster Trip)
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={guardRouteAmountInput}
+                onChange={(e) => setGuardRouteAmountInput(e.target.value)}
+                placeholder="Per roster trip"
+                className="w-full px-3 py-2 text-sm border border-teal-300 rounded-md tabular-nums"
               />
             </div>
           </div>
@@ -640,6 +722,7 @@ export function PrepareInvoiceModal({
                         {km} km
                         {tripExtraKm > 0 ? ` (+${tripExtraKm.toFixed(1)} extra)` : ''} · Toll{' '}
                         {formatINR(trip.tollCharges ?? 0)}
+                        {trip.hasGuardRoute ? ' · Guard Route' : ''}
                       </span>
                     </label>
                   );
@@ -658,7 +741,7 @@ export function PrepareInvoiceModal({
               </div>
             )
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Trip Count
@@ -706,6 +789,18 @@ export function PrepareInvoiceModal({
                   value={manualTollCharges}
                   onChange={(e) => setManualTollCharges(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-teal-800 mb-1">
+                  Guard Route Trips
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={manualGuardRouteCount}
+                  onChange={(e) => setManualGuardRouteCount(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-teal-300 rounded-md tabular-nums"
                 />
               </div>
             </div>
@@ -762,7 +857,7 @@ export function PrepareInvoiceModal({
               className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
               <option value="Draft">Draft</option>
-              <option value="Issued (Locked)">Issued (Locked)</option>
+              {canIssueDocument && <option value="Issued (Locked)">Issued (Locked)</option>}
             </select>
           </div>
         </div>
@@ -779,7 +874,7 @@ export function PrepareInvoiceModal({
                 {getDocumentTypeLabel(rateTier)}
               </span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs">
               <div>
                 <p className="text-slate-500">Base Charge</p>
                 <p className="font-semibold text-slate-900 tabular-nums mt-0.5">
@@ -792,6 +887,14 @@ export function PrepareInvoiceModal({
                 </p>
                 <p className="font-semibold text-slate-900 tabular-nums mt-0.5">
                   {formatINR(calculation.breakdown.extraKmCharge)}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">
+                  Guard Route ({calculation.breakdown.guardRouteCount ?? 0} trips)
+                </p>
+                <p className="font-semibold text-teal-800 tabular-nums mt-0.5">
+                  {formatINR(calculation.breakdown.guardRouteCharge ?? 0)}
                 </p>
               </div>
               <div>

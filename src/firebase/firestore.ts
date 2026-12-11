@@ -117,7 +117,7 @@ export function getFriendlyFirestoreError(error: unknown): string {
     return 'Firestore is not configured yet. Add your Firebase project keys to .env first.';
   }
   if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
-    return 'Permission denied by Firestore Security Rules. Ensure your account has access or update rules for this test collection.';
+    return 'Permission denied by Firestore Security Rules. Verify your active verified users/{uid} profile and ensure the latest firestore.rules are deployed to this Firebase project.';
   }
   if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
     return 'Firestore is currently unreachable or your browser is offline.';

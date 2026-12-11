@@ -1,12 +1,12 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Global default deny catch-all
+    // Pillar 0: Global Default Deny Catch-All
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Core security primitives
+    // Core Security & Validation Primitives
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
     }
@@ -27,39 +27,617 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isBootstrappedSuperAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'uktradewithus@gmail.com';
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUser() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isValidRoleName(role) {
+      return role in [
+        'Super Admin',
+        'Operations Admin',
+        'Site Manager',
+        'Accounts / Finance Team',
+        'Vendor',
+        'Sub-Vendor'
+      ];
+    }
+
+    // Strictly backed by existing Firestore users/{uid} record (no email-based auto-promotion)
+    function isActiveUser() {
+      return isVerifiedUser()
+        && userDocExists()
+        && currentUser().active == true
+        && isValidRoleName(currentUser().role);
+    }
+
+    function hasRole(role) {
+      return isActiveUser() && currentUser().role == role;
+    }
+
+    function hasAnyRole(roles) {
+      return isActiveUser() && (currentUser().role in roles);
     }
 
     function isSuperAdmin() {
-      return isBootstrappedSuperAdmin() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'Super Admin' &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+      return hasRole('Super Admin');
+    }
+
+    // Keeps query constraint evaluation compatible with Firestore `where('siteId', '==', ...)`
+    function isPermittedSite(siteId) {
+      return isSuperAdmin() || (
+        isActiveUser()
+        && siteId is string
+        && currentUser().siteIds is list
+        && siteId in currentUser().siteIds
       );
     }
 
-    function isActiveUser() {
-      return isBootstrappedSuperAdmin() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+    function hasAnyPermittedSite(siteIds) {
+      return isSuperAdmin() || (
+        isActiveUser()
+        && siteIds is list
+        && currentUser().siteIds is list
+        && siteIds.hasAny(currentUser().siteIds)
       );
     }
 
+    function isValidStringList(items, maxLen) {
+      return items is list
+        && items.size() <= maxLen
+        && (items.size() == 0 || (items[0] is string && items[0].size() >= 1 && items[0].size() <= 128));
+    }
+
+    function isOptionalId(data, fieldName) {
+      return !(fieldName in data) || data[fieldName] == null || isValidId(data[fieldName]);
+    }
+
+    function isOptionalBoundedString(data, fieldName, maxLen) {
+      return !(fieldName in data) || data[fieldName] == null || (data[fieldName] is string && data[fieldName].size() <= maxLen);
+    }
+
+    function effectiveCabReg(data) {
+      return ('registrationNumber' in data) ? data.registrationNumber : data.cabNumber;
+    }
+
+    function effectiveCabOwnership(data) {
+      return ('ownershipType' in data) ? data.ownershipType : data.ownerType;
+    }
+
+    function isVendorCabType(t) {
+      return t in ['VENDOR_OWNED', 'OWNED_BY_VENDOR', 'Vendor'];
+    }
+
+    function isSubVendorCabType(t) {
+      return t in ['SUBVENDOR_OWNED', 'OWNED_BY_SUBVENDOR', 'Sub-Vendor'];
+    }
+
+    function isCompanyCabType(t) {
+      return t in ['COMPANY_OWNED', 'Company'];
+    }
+
+    function isCabOwnedByCurrentSubVendor(cabId, siteId) {
+      return hasRole('Sub-Vendor')
+        && isValidId(cabId)
+        && isValidId(currentUser().subVendorId)
+        && exists(/databases/$(database)/documents/cabs/$(cabId))
+        && isSubVendorCabType(effectiveCabOwnership(get(/databases/$(database)/documents/cabs/$(cabId)).data))
+        && get(/databases/$(database)/documents/cabs/$(cabId)).data.subVendorId == currentUser().subVendorId
+        && get(/databases/$(database)/documents/cabs/$(cabId)).data.active == true
+        && siteId in get(/databases/$(database)/documents/cabs/$(cabId)).data.siteIds;
+    }
+
+    // Schema Validation Blueprints (Pure static validation — no DB reads)
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'role', 'siteIds', 'active', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'fullName', 'email', 'role', 'siteIds', 'vendorId', 'subVendorId', 'active', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
-        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
-        && data.role in ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor']
-        && data.siteIds is list && data.siteIds.size() <= 100
-        && (data.siteIds.size() == 0 || data.siteIds[0] is string)
-        && (!('vendorId' in data) || data.vendorId == null || isValidId(data.vendorId))
-        && (!('subVendorId' in data) || data.subVendorId == null || isValidId(data.subVendorId))
+        && isValidRoleName(data.role)
+        && isValidStringList(data.siteIds, 100)
+        && (data.role == 'Super Admin' || data.siteIds.size() >= 1)
+        && isOptionalId(data, 'vendorId')
+        && isOptionalId(data, 'subVendorId')
+        && (data.role != 'Vendor' || (data.vendorId is string && isValidId(data.vendorId) && (!('subVendorId' in data) || data.subVendorId == null)))
+        && (data.role != 'Sub-Vendor' || (data.subVendorId is string && isValidId(data.subVendorId) && (!('vendorId' in data) || data.vendorId == null)))
+        && (data.role in ['Vendor', 'Sub-Vendor'] || ((!('vendorId' in data) || data.vendorId == null) && (!('subVendorId' in data) || data.subVendorId == null)))
         && data.active is bool;
+    }
+
+    function isValidSite(data) {
+      return data.keys().hasAll(['siteId', 'siteName', 'siteCode', 'active', 'timezone', 'currency', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'siteId', 'siteName', 'siteCode', 'address', 'city',
+          'contactPerson', 'contactNumber', 'email',
+          'assignedClientIds', 'assignedManagers', 'bufferKmConfig',
+          'timezone', 'currency', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && data.siteName is string && data.siteName.size() >= 2 && data.siteName.size() <= 120
+        && data.siteCode is string && data.siteCode.size() >= 2 && data.siteCode.size() <= 32
+        && isOptionalBoundedString(data, 'address', 300)
+        && isOptionalBoundedString(data, 'city', 80)
+        && isOptionalBoundedString(data, 'contactPerson', 120)
+        && isOptionalBoundedString(data, 'contactNumber', 32)
+        && isOptionalBoundedString(data, 'email', 254)
+        && isOptionalBoundedString(data, 'bufferKmConfig', 120)
+        && (!('assignedClientIds' in data) || isValidStringList(data.assignedClientIds, 100))
+        && (!('assignedManagers' in data) || isValidStringList(data.assignedManagers, 100))
+        && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
+        && data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 12
+        && data.active is bool
+        && isValidId(data.createdBy);
+    }
+
+    function isValidSiteCodeReservation(data) {
+      return data.keys().hasAll(['siteId', 'siteCode', 'updatedAt'])
+        && data.keys().hasOnly(['siteId', 'siteCode', 'updatedAt'])
+        && isValidId(data.siteId)
+        && data.siteCode is string && data.siteCode.size() >= 2 && data.siteCode.size() <= 32;
+    }
+
+    function isValidOrganizationSettings(data) {
+      return data.keys().hasAll([
+          'organizationName', 'currency', 'timezone', 'preventDuplicateRosters',
+          'lockIssuedInvoices', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'organizationName', 'legalName', 'supportEmail', 'supportPhone', 'address', 'gstin',
+          'currency', 'timezone', 'googleMapsBufferKm', 'invoicePrefix', 'gstMode',
+          'preventDuplicateRosters', 'lockIssuedInvoices', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.organizationName is string && data.organizationName.size() >= 2 && data.organizationName.size() <= 140
+        && isOptionalBoundedString(data, 'legalName', 160)
+        && isOptionalBoundedString(data, 'supportEmail', 254)
+        && isOptionalBoundedString(data, 'supportPhone', 32)
+        && isOptionalBoundedString(data, 'address', 300)
+        && isOptionalBoundedString(data, 'gstin', 32)
+        && isOptionalBoundedString(data, 'invoicePrefix', 40)
+        && isOptionalBoundedString(data, 'gstMode', 120)
+        && (!('googleMapsBufferKm' in data) || data.googleMapsBufferKm == null || ((data.googleMapsBufferKm is int || data.googleMapsBufferKm is float) && data.googleMapsBufferKm >= 0 && data.googleMapsBufferKm <= 100))
+        && data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 12
+        && data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64
+        && data.preventDuplicateRosters is bool
+        && data.lockIssuedInvoices is bool
+        && isValidId(data.updatedByUid);
+    }
+
+    function isOptionalBool(data, fieldName) {
+      return !(fieldName in data) || data[fieldName] == null || (data[fieldName] is bool);
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['clientId', 'clientName', 'clientCode', 'country', 'siteId', 'siteIds', 'invoiceGroupingPreference', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'clientId', 'clientName', 'legalName', 'clientCode',
+          'contactPerson', 'mobileNumber', 'email', 'billingEmail',
+          'billingAddress', 'city', 'state', 'country', 'pincode',
+          'gstNumber', 'paymentTerms', 'siteId', 'siteIds',
+          'invoiceGroupingPreference', 'groupBySite', 'groupByBillingPeriod',
+          'billingContactName', 'taxGstConfig', 'invoiceNotes',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 140
+        && isOptionalBoundedString(data, 'legalName', 160)
+        && data.clientCode is string && data.clientCode.size() >= 2 && data.clientCode.size() <= 32
+        && isOptionalBoundedString(data, 'contactPerson', 120)
+        && isOptionalBoundedString(data, 'mobileNumber', 32)
+        && isOptionalBoundedString(data, 'email', 254)
+        && isOptionalBoundedString(data, 'billingEmail', 254)
+        && isOptionalBoundedString(data, 'billingAddress', 300)
+        && isOptionalBoundedString(data, 'city', 80)
+        && isOptionalBoundedString(data, 'state', 80)
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 80
+        && isOptionalBoundedString(data, 'pincode', 16)
+        && isOptionalBoundedString(data, 'gstNumber', 32)
+        && isOptionalBoundedString(data, 'paymentTerms', 120)
+        && isValidId(data.siteId)
+        && isValidStringList(data.siteIds, 100) && data.siteIds.size() >= 1
+        && data.invoiceGroupingPreference is string && data.invoiceGroupingPreference.size() <= 120
+        && isOptionalBool(data, 'groupBySite')
+        && isOptionalBool(data, 'groupByBillingPeriod')
+        && isOptionalBoundedString(data, 'billingContactName', 120)
+        && isOptionalBoundedString(data, 'taxGstConfig', 160)
+        && isOptionalBoundedString(data, 'invoiceNotes', 500)
+        && data.active is bool
+        && isValidId(data.createdBy);
+    }
+
+    function isValidClientCodeReservation(data) {
+      return data.keys().hasAll(['clientId', 'clientCode', 'updatedAt'])
+        && data.keys().hasOnly(['clientId', 'clientCode', 'updatedAt'])
+        && isValidId(data.clientId)
+        && data.clientCode is string && data.clientCode.size() >= 2 && data.clientCode.size() <= 32;
+    }
+
+    function isValidVendor(data) {
+      return data.keys().hasAll([
+          'vendorId', 'vendorName', 'vendorCode', 'contactPerson', 'mobileNumber',
+          'permittedSiteIds', 'siteIds', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'vendorId', 'vendorName', 'legalName', 'vendorCode',
+          'contactPerson', 'mobileNumber', 'alternateMobile', 'email',
+          'billingAddress', 'city', 'state', 'country', 'pincode',
+          'paymentTerms', 'permittedSiteIds', 'siteIds', 'active',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.vendorId)
+        && data.vendorName is string && data.vendorName.size() >= 2 && data.vendorName.size() <= 140
+        && isOptionalBoundedString(data, 'legalName', 160)
+        && data.vendorCode is string && data.vendorCode.size() >= 2 && data.vendorCode.size() <= 32
+        && data.contactPerson is string && data.contactPerson.size() >= 2 && data.contactPerson.size() <= 120
+        && data.mobileNumber is string && data.mobileNumber.size() >= 6 && data.mobileNumber.size() <= 32
+        && isOptionalBoundedString(data, 'alternateMobile', 32)
+        && isOptionalBoundedString(data, 'email', 254)
+        && isOptionalBoundedString(data, 'billingAddress', 300)
+        && isOptionalBoundedString(data, 'city', 80)
+        && isOptionalBoundedString(data, 'state', 80)
+        && isOptionalBoundedString(data, 'country', 80)
+        && isOptionalBoundedString(data, 'pincode', 16)
+        && isOptionalBoundedString(data, 'paymentTerms', 160)
+        && isValidStringList(data.permittedSiteIds, 100) && data.permittedSiteIds.size() >= 1
+        && isValidStringList(data.siteIds, 100) && data.siteIds.size() >= 1
+        && data.permittedSiteIds == data.siteIds
+        && data.active is bool
+        && isValidId(data.createdBy)
+        && isOptionalId(data, 'updatedBy');
+    }
+
+    function isValidVendorCodeReservation(data) {
+      return data.keys().hasAll(['vendorId', 'vendorCode', 'updatedAt'])
+        && data.keys().hasOnly(['vendorId', 'vendorCode', 'updatedAt'])
+        && isValidId(data.vendorId)
+        && data.vendorCode is string && data.vendorCode.size() >= 2 && data.vendorCode.size() <= 32;
+    }
+
+    function isValidSubVendor(data) {
+      return data.keys().hasAll([
+          'subVendorId', 'subVendorName', 'subVendorCode', 'ownershipType',
+          'contactPerson', 'mobileNumber', 'permittedSiteIds', 'siteIds',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'subVendorId', 'subVendorName', 'subVendorCode', 'ownershipType',
+          'linkedVendorId', 'vendorId', 'contactPerson', 'mobileNumber',
+          'alternateMobile', 'email', 'address', 'city', 'state', 'country', 'pincode',
+          'paymentTerms', 'permittedSiteIds', 'siteIds', 'active',
+          'createdBy', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.subVendorId)
+        && data.subVendorName is string && data.subVendorName.size() >= 2 && data.subVendorName.size() <= 140
+        && data.subVendorCode is string && data.subVendorCode.size() >= 2 && data.subVendorCode.size() <= 32
+        && data.ownershipType in ['SINGLE_CAB_OWNER', 'MULTI_CAB_OWNER', 'Single Cab Owner', 'Multi-Cab Owner']
+        && isOptionalId(data, 'linkedVendorId')
+        && isOptionalId(data, 'vendorId')
+        && data.contactPerson is string && data.contactPerson.size() >= 2 && data.contactPerson.size() <= 120
+        && data.mobileNumber is string && data.mobileNumber.size() >= 6 && data.mobileNumber.size() <= 32
+        && isOptionalBoundedString(data, 'alternateMobile', 32)
+        && isOptionalBoundedString(data, 'email', 254)
+        && isOptionalBoundedString(data, 'address', 300)
+        && isOptionalBoundedString(data, 'city', 80)
+        && isOptionalBoundedString(data, 'state', 80)
+        && isOptionalBoundedString(data, 'country', 80)
+        && isOptionalBoundedString(data, 'pincode', 16)
+        && isOptionalBoundedString(data, 'paymentTerms', 160)
+        && isValidStringList(data.permittedSiteIds, 100) && data.permittedSiteIds.size() >= 1
+        && isValidStringList(data.siteIds, 100) && data.siteIds.size() >= 1
+        && data.permittedSiteIds == data.siteIds
+        && data.active is bool
+        && isValidId(data.createdBy)
+        && isOptionalId(data, 'updatedBy');
+    }
+
+    function isValidSubVendorCodeReservation(data) {
+      return data.keys().hasAll(['subVendorId', 'subVendorCode', 'updatedAt'])
+        && data.keys().hasOnly(['subVendorId', 'subVendorCode', 'updatedAt'])
+        && isValidId(data.subVendorId)
+        && data.subVendorCode is string && data.subVendorCode.size() >= 2 && data.subVendorCode.size() <= 32;
+    }
+
+    function isValidCab(data) {
+      return data.keys().hasAll(['siteIds', 'active', 'createdAt', 'updatedAt'])
+        && (('registrationNumber' in data) || ('cabNumber' in data))
+        && (('ownershipType' in data) || ('ownerType' in data))
+        && (('vehicleType' in data) || ('category' in data))
+        && data.keys().hasOnly([
+          'cabId', 'registrationNumber', 'cabNumber',
+          'vehicleMake', 'vehicleModel', 'vehicleType', 'vehicleCategory', 'category',
+          'seatingCapacity', 'ownershipType', 'ownerType', 'ownerId',
+          'vendorId', 'subVendorId', 'vendorAccessAuthorized', 'ownerName',
+          'driverName', 'driverMobile', 'driverPhone',
+          'insuranceExpiryDate', 'permitExpiryDate', 'fitnessExpiryDate', 'remarks',
+          'permittedSiteIds', 'siteIds', 'active', 'createdBy', 'updatedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && isOptionalId(data, 'cabId')
+        && effectiveCabReg(data) is string
+        && effectiveCabReg(data).size() >= 4
+        && effectiveCabReg(data).size() <= 32
+        && isOptionalBoundedString(data, 'cabNumber', 32)
+        && isOptionalBoundedString(data, 'registrationNumber', 32)
+        && isOptionalBoundedString(data, 'vehicleMake', 80)
+        && isOptionalBoundedString(data, 'vehicleModel', 100)
+        && isOptionalBoundedString(data, 'vehicleType', 40)
+        && isOptionalBoundedString(data, 'vehicleCategory', 40)
+        && isOptionalBoundedString(data, 'category', 40)
+        && (!('seatingCapacity' in data) || data.seatingCapacity == null || (data.seatingCapacity is int && data.seatingCapacity >= 1 && data.seatingCapacity <= 100))
+        && effectiveCabOwnership(data) in [
+          'COMPANY_OWNED', 'VENDOR_OWNED', 'SUBVENDOR_OWNED',
+          'OWNED_BY_VENDOR', 'OWNED_BY_SUBVENDOR', 'Vendor', 'Sub-Vendor', 'Company'
+        ]
+        && (!('ownerId' in data) || (data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128))
+        && isOptionalId(data, 'vendorId')
+        && isOptionalId(data, 'subVendorId')
+        && isOptionalBool(data, 'vendorAccessAuthorized')
+        && (!isCompanyCabType(effectiveCabOwnership(data)) || (
+          (!('vendorId' in data) || data.vendorId == null)
+          && (!('subVendorId' in data) || data.subVendorId == null)
+          && (!('ownerId' in data) || data.ownerId == 'COMPANY')
+        ))
+        && (!isVendorCabType(effectiveCabOwnership(data)) || (
+          (data.vendorId is string && isValidId(data.vendorId))
+          && (!('subVendorId' in data) || data.subVendorId == null)
+          && (!('ownerId' in data) || data.ownerId == data.vendorId)
+        ))
+        && (!isSubVendorCabType(effectiveCabOwnership(data)) || (
+          (data.subVendorId is string && isValidId(data.subVendorId))
+          && (!('ownerId' in data) || data.ownerId == data.subVendorId)
+        ))
+        && isOptionalBoundedString(data, 'ownerName', 140)
+        && isOptionalBoundedString(data, 'driverName', 120)
+        && isOptionalBoundedString(data, 'driverMobile', 32)
+        && isOptionalBoundedString(data, 'driverPhone', 32)
+        && isOptionalBoundedString(data, 'insuranceExpiryDate', 16)
+        && isOptionalBoundedString(data, 'permitExpiryDate', 16)
+        && isOptionalBoundedString(data, 'fitnessExpiryDate', 16)
+        && isOptionalBoundedString(data, 'remarks', 500)
+        && (!('permittedSiteIds' in data) || (isValidStringList(data.permittedSiteIds, 100) && data.permittedSiteIds == data.siteIds))
+        && isValidStringList(data.siteIds, 100) && data.siteIds.size() >= 1
+        && data.active is bool
+        && isOptionalId(data, 'createdBy')
+        && isOptionalId(data, 'updatedBy');
+    }
+
+    function isValidCabCodeReservation(data) {
+      return data.keys().hasAll(['cabId', 'registrationNumber', 'updatedAt'])
+        && data.keys().hasOnly(['cabId', 'registrationNumber', 'updatedAt'])
+        && isValidId(data.cabId)
+        && data.registrationNumber is string
+        && data.registrationNumber.size() >= 4
+        && data.registrationNumber.size() <= 32;
+    }
+
+    function isValidDailyRoster(data) {
+      return data.keys().hasAll(['siteId', 'fileName', 'rosterDate', 'status', 'uploadedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['siteId', 'fileName', 'rosterDate', 'status', 'uploadedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.siteId)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180
+        && data.rosterDate is string && data.rosterDate.size() >= 8 && data.rosterDate.size() <= 32
+        && data.status in ['Staged', 'Approved', 'DuplicateBlocked']
+        && isValidId(data.uploadedByUid);
+    }
+
+    function isValidMasterTrip(data) {
+      return data.keys().hasAll(['tripRef', 'siteId', 'cabId', 'vendorId', 'kmValue', 'tollCharges', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['tripRef', 'siteId', 'cabId', 'vendorId', 'subVendorId', 'kmValue', 'tollCharges', 'status', 'createdAt', 'updatedAt'])
+        && data.tripRef is string && data.tripRef.size() >= 2 && data.tripRef.size() <= 48
+        && isValidId(data.siteId)
+        && isValidId(data.cabId)
+        && isValidId(data.vendorId)
+        && isOptionalId(data, 'subVendorId')
+        && (data.kmValue is int || data.kmValue is float) && data.kmValue >= 0 && data.kmValue <= 100000
+        && (data.tollCharges is int || data.tollCharges is float) && data.tollCharges >= 0 && data.tollCharges <= 1000000
+        && data.status in ['Open', 'Verified', 'Locked'];
+    }
+
+    function isValidRateSlab(data) {
+      return data.keys().hasAll(['slabName', 'siteId', 'cabCategory', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['slabName', 'siteId', 'cabCategory', 'active', 'createdAt', 'updatedAt'])
+        && data.slabName is string && data.slabName.size() >= 2 && data.slabName.size() <= 120
+        && isValidId(data.siteId)
+        && data.cabCategory is string && data.cabCategory.size() >= 2 && data.cabCategory.size() <= 40
+        && data.active is bool;
+    }
+
+    function isOptionalNonNegNum(data, fieldName) {
+      return !(fieldName in data) || data[fieldName] == null || ((data[fieldName] is int || data[fieldName] is float) && data[fieldName] >= 0 && data[fieldName] <= 100000000);
+    }
+
+    function isValidRateCardPartyLink(data) {
+      return (
+        (data.rateType == 'CLIENT_BILLING'
+          && isValidId(data.clientId)
+          && (!('vendorId' in data) || data.vendorId == null || data.vendorId == '')
+          && (!('subVendorId' in data) || data.subVendorId == null || data.subVendorId == ''))
+        || (data.rateType == 'VENDOR_PAYABLE'
+          && isValidId(data.vendorId)
+          && (!('clientId' in data) || data.clientId == null || data.clientId == '')
+          && (!('subVendorId' in data) || data.subVendorId == null || data.subVendorId == ''))
+        || (data.rateType == 'SUBVENDOR_PAYABLE'
+          && isValidId(data.subVendorId)
+          && (!('clientId' in data) || data.clientId == null || data.clientId == '')
+          && (!('vendorId' in data) || data.vendorId == null || data.vendorId == ''))
+      );
+    }
+
+    function isValidRateCard(data) {
+      return data.keys().hasAll([
+          'rateCardId', 'rateCardName', 'rateCardCode', 'siteId', 'rateType',
+          'effectiveFrom', 'status', 'versionNumber', 'isDemoPlaceholder',
+          'guardRouteEnabled', 'slabs', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'rateCardId', 'rateCardName', 'rateCardCode', 'siteId', 'siteName', 'rateType',
+          'clientId', 'vendorId', 'subVendorId', 'partyName', 'vehicleType', 'vehicleCategory',
+          'calculationMethod', 'fixedTripAmount', 'fixedTripRoutes', 'perKmRate', 'kmCalculationBasis',
+          'hourlyRate', 'minimumBillableHours', 'additionalHourRate',
+          'packageAmount', 'packageIncludedKm', 'packageIncludedHours', 'packageExtraKmRate', 'packageExtraHourRate',
+          'slabEvaluationMode', 'slabs', 'guardRouteEnabled', 'guardRouteAmount', 'guardRouteNotes',
+          'effectiveFrom', 'effectiveTo', 'status', 'versionNumber', 'previousVersionId', 'isDemoPlaceholder',
+          'approvedByUid', 'approvedByName', 'approvedAt',
+          'activatedByUid', 'activatedByName', 'activatedAt',
+          'deactivatedByUid', 'deactivatedByName', 'deactivatedAt',
+          'createdBy', 'createdByName', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.rateCardId)
+        && data.rateCardName is string && data.rateCardName.size() >= 2 && data.rateCardName.size() <= 140
+        && data.rateCardCode is string && data.rateCardCode.size() >= 2 && data.rateCardCode.size() <= 36
+        && data.rateCardCode.matches('^[A-Z0-9_-]{2,36}$')
+        && isValidId(data.siteId)
+        && isOptionalBoundedString(data, 'siteName', 140)
+        && data.rateType in ['CLIENT_BILLING', 'VENDOR_PAYABLE', 'SUBVENDOR_PAYABLE']
+        && isValidRateCardPartyLink(data)
+        && isOptionalBoundedString(data, 'partyName', 160)
+        && isOptionalBoundedString(data, 'vehicleType', 40)
+        && isOptionalBoundedString(data, 'vehicleCategory', 40)
+        && (!('calculationMethod' in data) || data.calculationMethod in ['', 'FIXED_TRIP', 'PER_KM', 'SLAB_BASED', 'HOURLY', 'PACKAGE'])
+        && isOptionalNonNegNum(data, 'fixedTripAmount')
+        && (!('fixedTripRoutes' in data) || (data.fixedTripRoutes is list && data.fixedTripRoutes.size() <= 80))
+        && isOptionalNonNegNum(data, 'perKmRate')
+        && (!('kmCalculationBasis' in data) || data.kmCalculationBasis in ['', 'BILLABLE_KM', 'BASE_KM'])
+        && isOptionalNonNegNum(data, 'hourlyRate')
+        && isOptionalNonNegNum(data, 'minimumBillableHours')
+        && isOptionalNonNegNum(data, 'additionalHourRate')
+        && isOptionalNonNegNum(data, 'packageAmount')
+        && isOptionalNonNegNum(data, 'packageIncludedKm')
+        && isOptionalNonNegNum(data, 'packageIncludedHours')
+        && isOptionalNonNegNum(data, 'packageExtraKmRate')
+        && isOptionalNonNegNum(data, 'packageExtraHourRate')
+        && (!('slabEvaluationMode' in data) || data.slabEvaluationMode in ['', 'INCREMENTAL', 'FINAL_SLAB_REACHED'])
+        && data.slabs is list && data.slabs.size() <= 40
+        && data.guardRouteEnabled is bool
+        && isOptionalNonNegNum(data, 'guardRouteAmount')
+        && isOptionalBoundedString(data, 'guardRouteNotes', 300)
+        && data.effectiveFrom is string && data.effectiveFrom.size() == 10
+        && isOptionalBoundedString(data, 'effectiveTo', 10)
+        && data.status in ['DRAFT', 'ACTIVE', 'EXPIRED', 'INACTIVE']
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && isOptionalId(data, 'previousVersionId')
+        && data.isDemoPlaceholder is bool
+        && !(data.isDemoPlaceholder == true && data.status == 'ACTIVE')
+        && isOptionalId(data, 'approvedByUid')
+        && isOptionalBoundedString(data, 'approvedByName', 120)
+        && isOptionalId(data, 'activatedByUid')
+        && isOptionalBoundedString(data, 'activatedByName', 120)
+        && isOptionalId(data, 'deactivatedByUid')
+        && isOptionalBoundedString(data, 'deactivatedByName', 120)
+        && isValidId(data.createdBy)
+        && isOptionalBoundedString(data, 'createdByName', 120)
+        && isOptionalId(data, 'updatedBy')
+        && isOptionalBoundedString(data, 'updatedByName', 120);
+    }
+
+    function isValidRateCardCodeReservation(data) {
+      return data.keys().hasAll(['rateCardId', 'rateCardCode', 'updatedAt'])
+        && data.keys().hasOnly(['rateCardId', 'rateCardCode', 'updatedAt'])
+        && isValidId(data.rateCardId)
+        && data.rateCardCode is string && data.rateCardCode.matches('^[A-Z0-9_-]{2,36}$');
+    }
+
+    function isValidRateCardVersion(data) {
+      return data.keys().hasAll([
+          'versionId', 'rateCardId', 'rateCardCode', 'rateCardName', 'versionNumber',
+          'siteId', 'rateType', 'partyId', 'statusAtSnapshot', 'snapshotJson',
+          'actionLabel', 'actorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'versionId', 'rateCardId', 'rateCardCode', 'rateCardName', 'versionNumber',
+          'siteId', 'siteName', 'rateType', 'partyId', 'partyName', 'vehicleType',
+          'vehicleCategory', 'calculationMethod', 'guardRouteAmount',
+          'effectiveFrom', 'effectiveTo', 'statusAtSnapshot', 'snapshotJson',
+          'actionLabel', 'actorUid', 'actorName', 'createdAt'
+        ])
+        && isValidId(data.versionId)
+        && isValidId(data.rateCardId)
+        && data.rateCardCode is string && data.rateCardCode.matches('^[A-Z0-9_-]{2,36}$')
+        && data.rateCardName is string && data.rateCardName.size() >= 2 && data.rateCardName.size() <= 140
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && isValidId(data.siteId)
+        && isOptionalBoundedString(data, 'siteName', 140)
+        && data.rateType in ['CLIENT_BILLING', 'VENDOR_PAYABLE', 'SUBVENDOR_PAYABLE']
+        && isValidId(data.partyId)
+        && isOptionalBoundedString(data, 'partyName', 160)
+        && isOptionalBoundedString(data, 'vehicleType', 40)
+        && isOptionalBoundedString(data, 'vehicleCategory', 40)
+        && isOptionalBoundedString(data, 'calculationMethod', 40)
+        && isOptionalNonNegNum(data, 'guardRouteAmount')
+        && isOptionalBoundedString(data, 'effectiveFrom', 10)
+        && isOptionalBoundedString(data, 'effectiveTo', 10)
+        && data.statusAtSnapshot in ['DRAFT', 'ACTIVE', 'EXPIRED', 'INACTIVE']
+        && data.snapshotJson is string && data.snapshotJson.size() >= 2 && data.snapshotJson.size() <= 24000
+        && data.actionLabel is string && data.actionLabel.size() >= 2 && data.actionLabel.size() <= 120
+        && isValidId(data.actorUid)
+        && isOptionalBoundedString(data, 'actorName', 120);
+    }
+
+    function isValidClientInvoice(data) {
+      return data.keys().hasAll(['invoiceNumber', 'siteId', 'clientName', 'amount', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['invoiceNumber', 'siteId', 'clientName', 'amount', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 2 && data.invoiceNumber.size() <= 64
+        && isValidId(data.siteId)
+        && data.clientName is string && data.clientName.size() >= 2 && data.clientName.size() <= 140
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 100000000
+        && data.status in ['Draft', 'Approved', 'Issued (Locked)']
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidVendorBill(data) {
+      return data.keys().hasAll(['billNumber', 'siteId', 'vendorId', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['billNumber', 'siteId', 'vendorId', 'subVendorId', 'amount', 'status', 'createdAt', 'updatedAt'])
+        && data.billNumber is string && data.billNumber.size() >= 2 && data.billNumber.size() <= 64
+        && isValidId(data.siteId)
+        && isValidId(data.vendorId)
+        && isOptionalId(data, 'subVendorId')
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 100000000
+        && data.status in ['Draft', 'Approved', 'Issued (Locked)'];
+    }
+
+    function isValidDailyCabExpense(data) {
+      return data.keys().hasAll(['cabId', 'cabNumber', 'siteId', 'vendorId', 'subVendorId', 'expenseType', 'amount', 'status', 'submittedByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['cabId', 'cabNumber', 'siteId', 'vendorId', 'subVendorId', 'expenseType', 'amount', 'status', 'submittedByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.cabId)
+        && data.cabNumber is string && data.cabNumber.size() >= 4 && data.cabNumber.size() <= 32
+        && isValidId(data.siteId)
+        && isValidId(data.vendorId)
+        && isValidId(data.subVendorId)
+        && data.expenseType is string && data.expenseType.size() >= 2 && data.expenseType.size() <= 48
+        && (data.amount is int || data.amount is float) && data.amount >= 0 && data.amount <= 1000000
+        && data.status in ['Pending', 'Approved', 'Rejected']
+        && isValidId(data.submittedByUid);
+    }
+
+    function isValidMonthlySettlement(data) {
+      return data.keys().hasAll(['settlementRef', 'siteId', 'vendorId', 'netPayout', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['settlementRef', 'siteId', 'vendorId', 'subVendorId', 'netPayout', 'status', 'createdAt', 'updatedAt'])
+        && data.settlementRef is string && data.settlementRef.size() >= 2 && data.settlementRef.size() <= 64
+        && isValidId(data.siteId)
+        && isValidId(data.vendorId)
+        && isOptionalId(data, 'subVendorId')
+        && (data.netPayout is int || data.netPayout is float) && data.netPayout >= -100000000 && data.netPayout <= 100000000
+        && data.status in ['Pending Approval', 'Approved', 'Paid'];
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorName', 'actorRole', 'module', 'action', 'recordRef', 'siteId', 'site', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorName', 'actorRole', 'module', 'action', 'recordRef', 'targetUid', 'siteId', 'site', 'beforeValue', 'afterValue', 'summary', 'createdAt'])
+        && isValidId(data.actorUid)
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && isValidRoleName(data.actorRole)
+        && data.module is string && data.module.size() >= 2 && data.module.size() <= 80
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.recordRef is string && data.recordRef.size() >= 1 && data.recordRef.size() <= 180
+        && isOptionalId(data, 'targetUid')
+        && isValidId(data.siteId)
+        && data.site is string && data.site.size() >= 1 && data.site.size() <= 180
+        && isOptionalBoundedString(data, 'beforeValue', 500)
+        && isOptionalBoundedString(data, 'afterValue', 500)
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500;
     }
 
     function isValidConnectionTest(data) {
@@ -71,8 +649,11 @@ service cloud.firestore {
         && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 80;
     }
 
+    // 1. Users Collection (UID-keyed, strict PII & privilege-escalation prevention)
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow get: if isVerifiedUser()
+        && isValidId(userId)
+        && (request.auth.uid == userId || isSuperAdmin());
       allow list: if isSuperAdmin();
       allow create: if isVerifiedUser()
         && isValidId(userId)
@@ -80,25 +661,752 @@ service cloud.firestore {
         && incoming().uid == userId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (
-          isSuperAdmin() ||
-          (
-            request.auth.uid == userId &&
-            isBootstrappedSuperAdmin() &&
-            incoming().role == 'Super Admin' &&
-            incoming().active == true
-          )
-        );
+        && isSuperAdmin();
       allow update: if isVerifiedUser()
         && isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isSuperAdmin();
+        && isSuperAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'siteIds', 'vendorId', 'subVendorId', 'active', 'updatedAt'])
+        && (request.auth.uid != userId || (incoming().role == 'Super Admin' && incoming().active == true));
       allow delete: if isSuperAdmin() && isValidId(userId) && request.auth.uid != userId;
     }
 
+    // 2. Organizations Settings Collection
+    match /organizations/{orgId} {
+      allow get: if isValidId(orgId)
+        && hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team']);
+      allow list: if isSuperAdmin();
+      allow create: if isSuperAdmin()
+        && isValidId(orgId)
+        && isValidOrganizationSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(orgId)
+        && isValidOrganizationSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'organizationName', 'legalName', 'supportEmail', 'supportPhone', 'address', 'gstin',
+          'currency', 'timezone', 'googleMapsBufferKm', 'invoicePrefix', 'gstMode',
+          'preventDuplicateRosters', 'lockIssuedInvoices', 'updatedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // 2b. Sites Collection (Super Admin manages all; other roles including Vendor/Sub-Vendor read permitted sites only)
+    match /sites/{siteId} {
+      allow get: if isValidId(siteId)
+        && hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'])
+        && isPermittedSite(siteId);
+      allow list: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'])
+        && (isSuperAdmin() || resource.data.siteId in currentUser().siteIds);
+      allow create: if isSuperAdmin()
+        && isValidId(siteId)
+        && isValidSite(incoming())
+        && incoming().siteId == siteId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(siteId)
+        && isValidSite(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'siteName', 'siteCode', 'address', 'city',
+          'contactPerson', 'contactNumber', 'email',
+          'assignedClientIds', 'assignedManagers', 'bufferKmConfig',
+          'timezone', 'currency', 'active', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(siteId);
+    }
+
+    // 2c. Site Code Uniqueness Index Collection
+    match /site_codes/{codeId} {
+      allow get: if isActiveUser() && isValidId(codeId);
+      allow list: if isSuperAdmin();
+      allow create, update: if isSuperAdmin()
+        && isValidId(codeId)
+        && isValidSiteCodeReservation(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(codeId);
+    }
+
+    // 3. Clients Collection (Strict internal & site-scoped isolation; Vendors/Sub-Vendors denied)
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && (
+        isSuperAdmin() || (
+          hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+          && hasAnyPermittedSite(existing().siteIds)
+        )
+      );
+      allow list: if isSuperAdmin() || (
+        hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && hasAnyPermittedSite(resource.data.siteIds)
+      );
+      allow create: if (
+          isSuperAdmin() || (
+            hasRole('Operations Admin')
+            && isPermittedSite(incoming().siteId)
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds)
+          )
+        )
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && incoming().clientId == clientId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (
+          isSuperAdmin() || (
+            hasRole('Operations Admin')
+            && hasAnyPermittedSite(existing().siteIds)
+            && hasAnyPermittedSite(incoming().siteIds)
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds.concat(existing().siteIds))
+          )
+        )
+        && isValidId(clientId)
+        && isValidClient(incoming())
+        && incoming().clientId == existing().clientId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'clientName', 'legalName', 'clientCode',
+          'contactPerson', 'mobileNumber', 'email', 'billingEmail',
+          'billingAddress', 'city', 'state', 'country', 'pincode',
+          'gstNumber', 'paymentTerms', 'siteId', 'siteIds',
+          'invoiceGroupingPreference', 'groupBySite', 'groupByBillingPeriod',
+          'billingContactName', 'taxGstConfig', 'invoiceNotes',
+          'active', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(clientId);
+    }
+
+    // 3b. Client Code Uniqueness Index Collection
+    match /client_codes/{codeId} {
+      allow get: if isValidId(codeId) && (
+        isSuperAdmin()
+        || hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+      );
+      allow list: if isSuperAdmin() || hasRole('Operations Admin');
+      allow create, update: if (isSuperAdmin() || hasRole('Operations Admin'))
+        && isValidId(codeId)
+        && isValidClientCodeReservation(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if (isSuperAdmin() || hasRole('Operations Admin')) && isValidId(codeId);
+    }
+
+    // 4. Vendors Collection (Vendor ownership + site isolation; Sub-Vendors excluded)
+    match /vendors/{vendorId} {
+      allow get: if isValidId(vendorId) && (
+        isSuperAdmin() ||
+        (hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && hasAnyPermittedSite(existing().siteIds)) ||
+        (hasRole('Vendor') && existing().vendorId == currentUser().vendorId && hasAnyPermittedSite(existing().siteIds))
+      );
+      allow list: if isSuperAdmin() || (
+        hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && hasAnyPermittedSite(resource.data.siteIds)
+      ) || (
+        hasRole('Vendor') && resource.data.vendorId == currentUser().vendorId && hasAnyPermittedSite(resource.data.siteIds)
+      );
+      allow create: if (
+          isSuperAdmin() || (
+            hasRole('Operations Admin')
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds)
+          )
+        )
+        && isValidId(vendorId)
+        && isValidVendor(incoming())
+        && incoming().vendorId == vendorId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (
+          isSuperAdmin() || (
+            hasRole('Operations Admin')
+            && hasAnyPermittedSite(existing().siteIds)
+            && hasAnyPermittedSite(incoming().siteIds)
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds.concat(existing().siteIds))
+          )
+        )
+        && isValidId(vendorId)
+        && isValidVendor(incoming())
+        && incoming().vendorId == existing().vendorId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'vendorName', 'legalName', 'vendorCode',
+          'contactPerson', 'mobileNumber', 'alternateMobile', 'email',
+          'billingAddress', 'city', 'state', 'country', 'pincode',
+          'paymentTerms', 'permittedSiteIds', 'siteIds', 'active',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(vendorId);
+    }
+
+    // 4b. Vendor Code Uniqueness Index Collection
+    match /vendor_codes/{codeId} {
+      allow get: if isValidId(codeId) && (
+        isSuperAdmin()
+        || hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+      );
+      allow list: if isSuperAdmin() || hasRole('Operations Admin');
+      allow create, update: if (isSuperAdmin() || hasRole('Operations Admin'))
+        && isValidId(codeId)
+        && isValidVendorCodeReservation(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if (isSuperAdmin() || hasRole('Operations Admin')) && isValidId(codeId);
+    }
+
+    // 5. Sub-Vendors Collection (Supports linked OR independent sub-vendors + ownership isolation)
+    match /sub_vendors/{subVendorId} {
+      allow get: if isValidId(subVendorId) && (
+        isSuperAdmin() ||
+        (hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && hasAnyPermittedSite(existing().siteIds)) ||
+        (hasRole('Vendor') && (existing().vendorId == currentUser().vendorId || existing().linkedVendorId == currentUser().vendorId) && hasAnyPermittedSite(existing().siteIds)) ||
+        (hasRole('Sub-Vendor') && existing().subVendorId == currentUser().subVendorId && hasAnyPermittedSite(existing().siteIds))
+      );
+      allow list: if isSuperAdmin() || (
+        hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && hasAnyPermittedSite(resource.data.siteIds)
+      ) || (
+        hasRole('Vendor') && (resource.data.vendorId == currentUser().vendorId || resource.data.linkedVendorId == currentUser().vendorId) && hasAnyPermittedSite(resource.data.siteIds)
+      ) || (
+        hasRole('Sub-Vendor') && resource.data.subVendorId == currentUser().subVendorId && hasAnyPermittedSite(resource.data.siteIds)
+      );
+      allow create: if (
+          isSuperAdmin() || (
+            hasRole('Operations Admin')
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds)
+          )
+        )
+        && isValidId(subVendorId)
+        && isValidSubVendor(incoming())
+        && incoming().subVendorId == subVendorId
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if (
+          isSuperAdmin() || (
+            hasRole('Operations Admin')
+            && hasAnyPermittedSite(existing().siteIds)
+            && hasAnyPermittedSite(incoming().siteIds)
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds.concat(existing().siteIds))
+          )
+        )
+        && isValidId(subVendorId)
+        && isValidSubVendor(incoming())
+        && incoming().subVendorId == existing().subVendorId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'subVendorName', 'subVendorCode', 'ownershipType',
+          'linkedVendorId', 'vendorId',
+          'contactPerson', 'mobileNumber', 'alternateMobile', 'email',
+          'address', 'city', 'state', 'country', 'pincode',
+          'paymentTerms', 'permittedSiteIds', 'siteIds', 'active',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(subVendorId);
+    }
+
+    // 5b. Sub-Vendor Code Uniqueness Index Collection
+    match /sub_vendor_codes/{codeId} {
+      allow get: if isValidId(codeId) && (
+        isSuperAdmin()
+        || hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+      );
+      allow list: if isSuperAdmin() || hasRole('Operations Admin');
+      allow create, update: if (isSuperAdmin() || hasRole('Operations Admin'))
+        && isValidId(codeId)
+        && isValidSubVendorCodeReservation(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if (isSuperAdmin() || hasRole('Operations Admin')) && isValidId(codeId);
+    }
+
+    // 6. Cabs Collection (Fleet registry with Company/Vendor/Sub-Vendor ownership & site isolation)
+    match /cabs/{cabId} {
+      allow get: if isValidId(cabId) && (
+        isSuperAdmin() ||
+        (hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && hasAnyPermittedSite(existing().siteIds)) ||
+        (
+          hasRole('Vendor')
+          && existing().vendorId == currentUser().vendorId
+          && hasAnyPermittedSite(existing().siteIds)
+          && (isVendorCabType(effectiveCabOwnership(existing())) || existing().vendorAccessAuthorized == true)
+        ) ||
+        (
+          hasRole('Sub-Vendor')
+          && isSubVendorCabType(effectiveCabOwnership(existing()))
+          && existing().subVendorId == currentUser().subVendorId
+          && hasAnyPermittedSite(existing().siteIds)
+        )
+      );
+      allow list: if isSuperAdmin() || (
+        hasAnyRole(['Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && hasAnyPermittedSite(resource.data.siteIds)
+      ) || (
+        hasRole('Vendor')
+        && resource.data.vendorId == currentUser().vendorId
+        && hasAnyPermittedSite(resource.data.siteIds)
+        && (isVendorCabType(effectiveCabOwnership(resource.data)) || resource.data.vendorAccessAuthorized == true)
+      ) || (
+        hasRole('Sub-Vendor')
+        && isSubVendorCabType(effectiveCabOwnership(resource.data))
+        && resource.data.subVendorId == currentUser().subVendorId
+        && hasAnyPermittedSite(resource.data.siteIds)
+      );
+      allow create: if (
+          isSuperAdmin() ||
+          (
+            hasRole('Operations Admin')
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds)
+          ) ||
+          (
+            hasRole('Sub-Vendor')
+            && isSubVendorCabType(effectiveCabOwnership(incoming()))
+            && isValidId(currentUser().subVendorId)
+            && incoming().subVendorId == currentUser().subVendorId
+            && (!('ownerId' in incoming()) || incoming().ownerId == currentUser().subVendorId)
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds)
+          )
+        )
+        && isValidId(cabId)
+        && isValidCab(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(cabId)
+        && isValidCab(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (!('createdBy' in existing()) || incoming().createdBy == existing().createdBy)
+        && (!('cabId' in existing()) || incoming().cabId == existing().cabId)
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'cabId', 'registrationNumber', 'cabNumber',
+              'vehicleMake', 'vehicleModel', 'vehicleType', 'vehicleCategory', 'category',
+              'seatingCapacity', 'ownershipType', 'ownerType', 'ownerId',
+              'vendorId', 'subVendorId', 'vendorAccessAuthorized', 'ownerName',
+              'driverName', 'driverMobile', 'driverPhone',
+              'insuranceExpiryDate', 'permitExpiryDate', 'fitnessExpiryDate', 'remarks',
+              'permittedSiteIds', 'siteIds', 'active', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            hasRole('Operations Admin')
+            && hasAnyPermittedSite(existing().siteIds)
+            && hasAnyPermittedSite(incoming().siteIds)
+            && currentUser().siteIds is list
+            && incoming().siteIds.hasOnly(currentUser().siteIds.concat(existing().siteIds))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'cabId', 'registrationNumber', 'cabNumber',
+              'vehicleMake', 'vehicleModel', 'vehicleType', 'vehicleCategory', 'category',
+              'seatingCapacity', 'ownershipType', 'ownerType', 'ownerId',
+              'vendorId', 'subVendorId', 'vendorAccessAuthorized', 'ownerName',
+              'driverName', 'driverMobile', 'driverPhone',
+              'insuranceExpiryDate', 'permitExpiryDate', 'fitnessExpiryDate', 'remarks',
+              'permittedSiteIds', 'siteIds', 'active', 'updatedBy', 'updatedAt'
+            ])
+          ) ||
+          (
+            hasRole('Sub-Vendor')
+            && isSubVendorCabType(effectiveCabOwnership(existing()))
+            && existing().subVendorId == currentUser().subVendorId
+            && incoming().subVendorId == existing().subVendorId
+            && effectiveCabOwnership(incoming()) == effectiveCabOwnership(existing())
+            && incoming().siteIds == existing().siteIds
+            && (!('ownerId' in existing()) || incoming().ownerId == existing().ownerId)
+            && (!('vendorId' in existing()) || incoming().vendorId == existing().vendorId)
+            && (!('vendorAccessAuthorized' in existing()) || incoming().vendorAccessAuthorized == existing().vendorAccessAuthorized)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'vehicleMake', 'vehicleModel', 'vehicleType', 'vehicleCategory', 'category',
+              'seatingCapacity', 'driverName', 'driverMobile', 'driverPhone',
+              'insuranceExpiryDate', 'permitExpiryDate', 'fitnessExpiryDate', 'remarks',
+              'active', 'updatedBy', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(cabId);
+    }
+
+    // 6b. Cab Registration Number Uniqueness Index Collection
+    match /cab_codes/{codeId} {
+      allow get: if isActiveUser() && isValidId(codeId);
+      allow list: if isSuperAdmin() || hasRole('Operations Admin');
+      allow create: if isValidId(codeId)
+        && isValidCabCodeReservation(incoming())
+        && incoming().updatedAt == request.time
+        && !exists(/databases/$(database)/documents/cab_codes/$(codeId))
+        && (isSuperAdmin() || hasRole('Operations Admin') || hasRole('Sub-Vendor'));
+      allow update: if isValidId(codeId)
+        && isValidCabCodeReservation(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || hasRole('Operations Admin')
+          || (hasRole('Sub-Vendor') && existing().cabId == incoming().cabId)
+        );
+      allow delete: if (isSuperAdmin() || hasRole('Operations Admin')) && isValidId(codeId);
+    }
+
+    // 7. Daily Rosters Collection
+    match /daily_rosters/{rosterId} {
+      allow get: if isValidId(rosterId)
+        && hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager'])
+        && isPermittedSite(existing().siteId);
+      allow list: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager'])
+        && isPermittedSite(resource.data.siteId);
+      allow create: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager'])
+        && isValidId(rosterId)
+        && isValidDailyRoster(incoming())
+        && incoming().uploadedByUid == request.auth.uid
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(rosterId)
+        && isValidDailyRoster(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().uploadedByUid == existing().uploadedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            hasRole('Operations Admin')
+            && existing().status != 'Approved'
+            && incoming().status != 'Approved'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'rosterDate', 'status', 'updatedAt'])
+          ) ||
+          (
+            hasRole('Site Manager')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(rosterId);
+    }
+
+    // 8. Master Trips Collection (Operational + Vendor/Sub-Vendor isolated read)
+    match /master_trips/{tripId} {
+      allow get: if isValidId(tripId) && (
+        (hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && isPermittedSite(existing().siteId)) ||
+        (hasRole('Vendor') && existing().vendorId == currentUser().vendorId && isPermittedSite(existing().siteId)) ||
+        (hasRole('Sub-Vendor') && existing().subVendorId == currentUser().subVendorId && isPermittedSite(existing().siteId))
+      );
+      allow list: if (
+        hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Vendor') && resource.data.vendorId == currentUser().vendorId && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Sub-Vendor') && resource.data.subVendorId == currentUser().subVendorId && isPermittedSite(resource.data.siteId)
+      );
+      allow create: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager'])
+        && isValidId(tripId)
+        && isValidMasterTrip(incoming())
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(tripId)
+        && isValidMasterTrip(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().status != 'Locked' && (
+              (hasAnyRole(['Operations Admin', 'Site Manager'])
+                && incoming().diff(existing()).affectedKeys().hasOnly(['cabId', 'vendorId', 'subVendorId', 'kmValue', 'tollCharges', 'status', 'updatedAt'])) ||
+              (hasRole('Accounts / Finance Team')
+                && incoming().diff(existing()).affectedKeys().hasOnly(['tollCharges', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(tripId);
+    }
+
+    // 9. Rate Slabs Collection
+    match /rate_slabs/{slabId} {
+      allow get: if isValidId(slabId)
+        && hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && isPermittedSite(existing().siteId);
+      allow list: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && isPermittedSite(resource.data.siteId);
+      allow create: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(slabId)
+        && isValidRateSlab(incoming())
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(slabId)
+        && isValidRateSlab(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['slabName', 'cabCategory', 'active', 'updatedAt']);
+      allow delete: if isSuperAdmin() && isValidId(slabId);
+    }
+
+    // 9b. Rate Cards Collection (Command 11: Strict Site Isolation, Separate Client/Vendor/Sub-Vendor Cards)
+    match /rate_cards/{rateCardId} {
+      allow get: if isValidId(rateCardId)
+        && hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && isPermittedSite(existing().siteId);
+      allow list: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && isPermittedSite(resource.data.siteId);
+      allow create: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(rateCardId)
+        && isValidRateCard(incoming())
+        && incoming().rateCardId == rateCardId
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(rateCardId)
+        && isValidRateCard(incoming())
+        && incoming().rateCardId == rateCardId
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().rateType == existing().rateType
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(rateCardId);
+    }
+
+    // 9c. Rate Card Code Reservations (Uniqueness index for normalized uppercase codes)
+    match /rate_card_codes/{codeId} {
+      allow get, list: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team']);
+      allow create, update: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidRateCardCodeReservation(incoming())
+        && codeId == incoming().rateCardCode
+        && incoming().updatedAt == request.time;
+      allow delete: if hasAnyRole(['Super Admin', 'Accounts / Finance Team']);
+    }
+
+    // 9d. Rate Card Versions (Immutable append-only history protecting prior billing references)
+    match /rate_card_versions/{versionId} {
+      allow get: if isValidId(versionId)
+        && hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && isPermittedSite(existing().siteId);
+      allow list: if hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'])
+        && isPermittedSite(resource.data.siteId);
+      allow create: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(versionId)
+        && isValidRateCardVersion(incoming())
+        && incoming().versionId == versionId
+        && isPermittedSite(incoming().siteId)
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 10. Client Invoices Collection (Terminal lock when Issued)
+    match /client_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId)
+        && hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isPermittedSite(existing().siteId);
+      allow list: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isPermittedSite(resource.data.siteId);
+      allow create: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(invoiceId)
+        && isValidClientInvoice(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(invoiceId)
+        && isValidClientInvoice(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            hasRole('Accounts / Finance Team')
+            && existing().status != 'Issued (Locked)'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(invoiceId);
+    }
+
+    // 11. Vendor & Sub-Vendor Bills Collection
+    match /vendor_bills/{billId} {
+      allow get: if isValidId(billId) && (
+        (hasAnyRole(['Super Admin', 'Accounts / Finance Team']) && isPermittedSite(existing().siteId)) ||
+        (hasRole('Vendor') && existing().vendorId == currentUser().vendorId && isPermittedSite(existing().siteId)) ||
+        (hasRole('Sub-Vendor') && existing().subVendorId == currentUser().subVendorId && isPermittedSite(existing().siteId))
+      );
+      allow list: if (
+        hasAnyRole(['Super Admin', 'Accounts / Finance Team']) && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Vendor') && resource.data.vendorId == currentUser().vendorId && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Sub-Vendor') && resource.data.subVendorId == currentUser().subVendorId && isPermittedSite(resource.data.siteId)
+      );
+      allow create: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(billId)
+        && isValidVendorBill(incoming())
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(billId)
+        && isValidVendorBill(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().vendorId == existing().vendorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            hasRole('Accounts / Finance Team')
+            && existing().status != 'Issued (Locked)'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['amount', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(billId);
+    }
+
+    // 12. Daily Cab Expenses Collection (Strict Cab Ownership Enforcement for Sub-Vendors)
+    match /daily_cab_expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && (
+        (hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && isPermittedSite(existing().siteId)) ||
+        (hasRole('Sub-Vendor') && existing().subVendorId == currentUser().subVendorId && isPermittedSite(existing().siteId))
+      );
+      allow list: if (
+        hasAnyRole(['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team']) && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Sub-Vendor') && resource.data.subVendorId == currentUser().subVendorId && isPermittedSite(resource.data.siteId)
+      );
+      allow create: if isValidId(expenseId)
+        && isValidDailyCabExpense(incoming())
+        && incoming().submittedByUid == request.auth.uid
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (hasRole('Operations Admin') && incoming().status == 'Pending') ||
+          (
+            hasRole('Sub-Vendor')
+            && incoming().status == 'Pending'
+            && incoming().subVendorId == currentUser().subVendorId
+            && isCabOwnedByCurrentSubVendor(incoming().cabId, incoming().siteId)
+          )
+        );
+      allow update: if isValidId(expenseId)
+        && isValidDailyCabExpense(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().cabId == existing().cabId
+        && incoming().siteId == existing().siteId
+        && incoming().vendorId == existing().vendorId
+        && incoming().subVendorId == existing().subVendorId
+        && incoming().submittedByUid == existing().submittedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            hasRole('Operations Admin')
+            && existing().status == 'Pending'
+            && incoming().status == 'Pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['expenseType', 'amount', 'updatedAt'])
+          ) ||
+          (
+            hasAnyRole(['Site Manager', 'Accounts / Finance Team'])
+            && existing().status == 'Pending'
+            && incoming().status in ['Approved', 'Rejected']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(expenseId);
+    }
+
+    // 13. Monthly Settlements Collection
+    match /monthly_settlements/{settlementId} {
+      allow get: if isValidId(settlementId) && (
+        (hasAnyRole(['Super Admin', 'Accounts / Finance Team']) && isPermittedSite(existing().siteId)) ||
+        (hasRole('Vendor') && existing().vendorId == currentUser().vendorId && isPermittedSite(existing().siteId)) ||
+        (hasRole('Sub-Vendor') && existing().subVendorId == currentUser().subVendorId && isPermittedSite(existing().siteId))
+      );
+      allow list: if (
+        hasAnyRole(['Super Admin', 'Accounts / Finance Team']) && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Vendor') && resource.data.vendorId == currentUser().vendorId && isPermittedSite(resource.data.siteId)
+      ) || (
+        hasRole('Sub-Vendor') && resource.data.subVendorId == currentUser().subVendorId && isPermittedSite(resource.data.siteId)
+      );
+      allow create: if hasAnyRole(['Super Admin', 'Accounts / Finance Team'])
+        && isValidId(settlementId)
+        && isValidMonthlySettlement(incoming())
+        && isPermittedSite(incoming().siteId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(settlementId)
+        && isValidMonthlySettlement(incoming())
+        && isPermittedSite(existing().siteId)
+        && incoming().siteId == existing().siteId
+        && incoming().vendorId == existing().vendorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            hasRole('Accounts / Finance Team')
+            && existing().status != 'Paid'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['netPayout', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(settlementId);
+    }
+
+    // 14. Audit Logs Collection (Append-Only Immutable Records)
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && (
+        isSuperAdmin() ||
+        (hasRole('Accounts / Finance Team') && (existing().siteId == 'all' || isPermittedSite(existing().siteId)))
+      );
+      allow list: if isSuperAdmin() ||
+        (hasRole('Accounts / Finance Team') && (resource.data.siteId == 'all' || isPermittedSite(resource.data.siteId)));
+      allow create: if isActiveUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().actorRole == currentUser().role
+        && incoming().createdAt == request.time
+        && (isSuperAdmin() || isPermittedSite(incoming().siteId));
+      allow update, delete: if false;
+    }
+
+    // 15. Diagnostic Live Sync Tests
     match /system_connection_tests/{docId} {
       allow get: if isActiveUser() && isValidId(docId);
       allow list: if isActiveUser() && resource.data.counter is int;
@@ -113,7 +1421,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'counter', 'sourceLabel', 'updatedAt']);
-      allow delete: if isActiveUser() && isValidId(docId);
+      allow delete: if isSuperAdmin() && isValidId(docId);
     }
   }
 }

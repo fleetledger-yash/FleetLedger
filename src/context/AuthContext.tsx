@@ -1,12 +1,9 @@
-import { ReactNode, createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { ReactNode, createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
-  BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   authServiceStatus,
-  ensureBootstrappedSuperAdminProfile,
   firebaseConfigStatus,
   getFriendlyAuthError,
-  getFriendlyFirestoreError,
   requestPasswordReset,
   setAuthSessionPersistence,
   signInWithEmail,
@@ -46,9 +43,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileResolved, setProfileResolved] = useState<boolean>(false);
   const [profileCheckNonce, setProfileCheckNonce] = useState<number>(0);
-  const bootstrapAttemptedRef = useRef<Set<string>>(new Set());
 
-  // Step 1: Monitor Firebase Authentication state
+  // Step 1: Monitor Firebase Authentication state (Gmail / Email sign-in)
   useEffect(() => {
     if (
       !firebaseConfigStatus.isConfigured ||
@@ -78,7 +74,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  // Step 2: Subscribe to Firestore users/{uid} profile whenever a user is authenticated
+  // Step 2: Subscribe strictly to existing Cloud Firestore users/{uid} profile.
+  // Never auto-promote or create privileged roles based on email address.
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
 
@@ -89,20 +86,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const unsubscribeProfile = subscribeUserProfile(
       firebaseUser.uid,
       (profile) => {
-        if (
-          !profile &&
-          firebaseUser.emailVerified &&
-          firebaseUser.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL &&
-          !bootstrapAttemptedRef.current.has(firebaseUser.uid)
-        ) {
-          bootstrapAttemptedRef.current.add(firebaseUser.uid);
-          void ensureBootstrappedSuperAdminProfile(firebaseUser).catch((err) => {
-            setProfileError(getFriendlyFirestoreError(err));
-            setProfileLoading(false);
-            setProfileResolved(true);
-          });
-          return;
-        }
         setUserProfile(profile);
         setProfileLoading(false);
         setProfileResolved(true);
@@ -134,7 +117,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loginWithGoogle = useCallback(async (rememberSession: boolean) => {
     try {
-      // Trigger popup synchronously inside the click handler before any await
       const popupPromise = signInWithGoogle();
       await popupPromise;
       if (!rememberSession) {
@@ -162,11 +144,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const retryProfileCheck = useCallback(() => {
-    if (firebaseUser) {
-      bootstrapAttemptedRef.current.delete(firebaseUser.uid);
-    }
     setProfileCheckNonce((prev) => prev + 1);
-  }, [firebaseUser]);
+  }, []);
 
   let authStatus: AuthGateStatus = 'loading';
   if (!authReady || (firebaseUser && (profileLoading || !profileResolved))) {

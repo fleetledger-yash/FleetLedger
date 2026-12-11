@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { FileDown, Plus } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { DEMO_SITES } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { ClientInvoiceRecord, ToastMessage } from '../types/models';
 import { formatDateIST, formatINR } from '../utils/formatters';
 import { getDocumentTypeLabel, getRateTierLabel } from '../utils/rateCalculations';
@@ -33,6 +34,7 @@ function downloadCsvFile(filename: string, rows: string[][]) {
 
 export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
   const { invoices, setInvoices } = useBillingData();
+  const { can, canSite, filterByScope } = usePermissions();
   const [siteFilter, setSiteFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [rateTierFilter, setRateTierFilter] = useState('All');
@@ -40,7 +42,11 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
   const [viewing, setViewing] = useState<ClientInvoiceRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ClientInvoiceRecord | null>(null);
 
-  const filtered = invoices.filter((inv) => {
+  const scopedInvoices = filterByScope('client_invoices', invoices, (inv) => ({
+    siteIdOrName: inv.siteName,
+  }));
+
+  const filtered = scopedInvoices.filter((inv) => {
     const tier = inv.rateTier ?? 'client';
     if (rateTierFilter !== 'All' && tier !== rateTierFilter) return false;
     if (siteFilter !== 'All' && inv.siteName !== siteFilter) return false;
@@ -49,6 +55,10 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
   });
 
   const handleExportRegister = () => {
+    if (!can('client_invoices', 'export')) {
+      onToast({ type: 'error', title: 'Export permission denied' });
+      return;
+    }
     const header = [
       'Invoice/Bill Ref',
       'Document Type',
@@ -85,6 +95,10 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
   };
 
   const handleExportSingleInvoice = (inv: ClientInvoiceRecord) => {
+    if (!can('client_invoices', 'export')) {
+      onToast({ type: 'error', title: 'Export permission denied' });
+      return;
+    }
     const tier = inv.rateTier ?? 'client';
     const b = inv.breakdown;
     const rows: string[][] = [
@@ -106,6 +120,9 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
         ['Base Package Charge (INR)', String(b.baseCharge)],
         ['Billable Extra KM', String(b.billableExtraKm)],
         ['Extra KM Charge (INR)', String(b.extraKmCharge)],
+        ['Guard Route Trips', String(b.guardRouteCount ?? 0)],
+        ['Guard Route Rate (INR/trip)', String(b.appliedGuardRouteAmount ?? 0)],
+        ['Guard Route Charge (INR)', String(b.guardRouteCharge ?? 0)],
         ['Toll Charges (INR)', String(b.tollCharges)],
         ['Subtotal (INR)', String(b.subtotal)],
         [`GST (${b.gstPercent}%)`, String(b.gstAmount)],
@@ -195,26 +212,30 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
     <div>
       <PageHeader
         title="Billing & Invoices"
-        description="Prepare Client Invoices, Vendor Bills, and Sub-Vendor Bills by selecting which slab rate tier to apply."
-        demoNotice="Choose Client Rates, Vendor Rates, or Sub-Vendor Rates inside Prepare Billing Batch to calculate bills from your configured Site Rate Slabs."
+        description="Prepare Client Invoices, Vendor Bills, and Sub-Vendor Bills within your assigned operating sites."
+        demoNotice="Choose Client Rates, Vendor Rates, or Sub-Vendor Rates inside Prepare Billing Batch to calculate bills from your configured Rate Slabs."
         actions={
           <>
-            <button
-              type="button"
-              onClick={handleExportRegister}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>Export Register</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrepareOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Prepare Billing Batch</span>
-            </button>
+            {can('client_invoices', 'export') && (
+              <button
+                type="button"
+                onClick={handleExportRegister}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>Export Register</span>
+              </button>
+            )}
+            {can('client_invoices', 'create') && (
+              <button
+                type="button"
+                onClick={() => setPrepareOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Prepare Billing Batch</span>
+              </button>
+            )}
           </>
         }
       />
@@ -247,8 +268,8 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
               onChange={(e) => setSiteFilter(e.target.value)}
               className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
-              <option value="All">All Sites</option>
-              {DEMO_SITES.map((s) => (
+              <option value="All">All Permitted Sites</option>
+              {DEMO_SITES.filter((s) => canSite(s.id)).map((s) => (
                 <option key={s.id} value={s.siteName}>
                   {s.siteName}
                 </option>
@@ -269,7 +290,7 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
           </>
         }
         onView={(r) => setViewing(r)}
-        onDelete={(r) => setDeleteTarget(r)}
+        onDelete={can('client_invoices', 'delete') ? (r) => setDeleteTarget(r) : undefined}
       />
 
       <PrepareInvoiceModal
@@ -347,6 +368,15 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
                     </span>
                   </div>
                   <div className="px-4 py-2.5 flex justify-between">
+                    <span className="text-slate-600">
+                      Guard Route ({viewing.breakdown.guardRouteCount ?? 0} trips ×{' '}
+                      {formatINR(viewing.breakdown.appliedGuardRouteAmount ?? 0)})
+                    </span>
+                    <span className="tabular-nums font-medium text-slate-900">
+                      {formatINR(viewing.breakdown.guardRouteCharge ?? 0)}
+                    </span>
+                  </div>
+                  <div className="px-4 py-2.5 flex justify-between">
                     <span className="text-slate-600">Toll Pass-Through</span>
                     <span className="tabular-nums font-medium text-slate-900">
                       {formatINR(viewing.breakdown.tollCharges)}
@@ -383,16 +413,18 @@ export function BillingInvoicesPage({ onToast }: BillingInvoicesPageProps) {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => handleExportSingleInvoice(viewing)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors"
-              >
-                <FileDown className="w-4 h-4" />
-                <span>Download CSV Statement</span>
-              </button>
-            </div>
+            {can('client_invoices', 'export') && (
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => handleExportSingleInvoice(viewing)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors"
+                >
+                  <FileDown className="w-4 h-4" />
+                  <span>Download CSV Statement</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </Modal>

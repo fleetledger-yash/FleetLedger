@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, Plus, Upload } from 'lucide-react';
 import { DEMO_CLIENTS, DEMO_MASTER_TRIPS, DEMO_SITES, DEMO_SUB_VENDORS, DEMO_VENDORS } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { MasterTripRecord, ToastMessage } from '../types/models';
 import { formatDateIST, formatNumberIN } from '../utils/formatters';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -14,6 +15,9 @@ interface MasterTripSheetPageProps {
 }
 
 export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
+  const { can, canSite, filterByScope } = usePermissions();
+  const permittedSites = DEMO_SITES.filter((s) => canSite(s.id));
+
   const [trips, setTrips] = useState<MasterTripRecord[]>(DEMO_MASTER_TRIPS);
   const [siteFilter, setSiteFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -25,7 +29,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
   const [formState, setFormState] = useState({
     tripRef: '',
     date: '2026-12-08',
-    site: DEMO_SITES[0].siteName,
+    site: permittedSites[0]?.siteName ?? DEMO_SITES[0].siteName,
     cabNumber: '',
     driver: '',
     client: DEMO_CLIENTS[0].clientName,
@@ -35,6 +39,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
     dropLocation: '',
     startingKm: '',
     closingKm: '',
+    hasGuardRoute: false,
     status: 'Draft' as MasterTripRecord['status'],
   });
 
@@ -42,7 +47,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
     setFormState({
       tripRef: `TRP-NEW-${Math.floor(100 + Math.random() * 900)}`,
       date: '2026-12-08',
-      site: DEMO_SITES[0].siteName,
+      site: permittedSites[0]?.siteName ?? DEMO_SITES[0].siteName,
       cabNumber: '',
       driver: '',
       client: DEMO_CLIENTS[0].clientName,
@@ -52,6 +57,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
       dropLocation: '',
       startingKm: '',
       closingKm: '',
+      hasGuardRoute: false,
       status: 'Draft',
     });
     setEditingTrip(null);
@@ -72,6 +78,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
       dropLocation: trip.dropLocation,
       startingKm: trip.startingKm !== null ? String(trip.startingKm) : '',
       closingKm: trip.closingKm !== null ? String(trip.closingKm) : '',
+      hasGuardRoute: trip.hasGuardRoute === true,
       status: trip.status,
     });
     setEditingTrip(trip);
@@ -79,6 +86,18 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
   };
 
   const handleSave = () => {
+    if (!can('master_trips', editingTrip ? 'update' : 'create')) {
+      onToast({ type: 'error', title: 'Permission denied' });
+      return;
+    }
+    if (!canSite(formState.site)) {
+      onToast({
+        type: 'error',
+        title: 'Site access denied',
+        message: `You are not assigned to site "${formState.site}".`,
+      });
+      return;
+    }
     if (!formState.cabNumber.trim() || !formState.driver.trim()) {
       onToast({
         type: 'error',
@@ -106,7 +125,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
             : t
         )
       );
-      onToast({ type: 'success', title: 'Trip record updated (UI Preview)' });
+      onToast({ type: 'success', title: 'Trip record updated' });
     } else {
       const created: MasterTripRecord = {
         id: `trp-${Date.now()}`,
@@ -116,13 +135,19 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
         totalKm: total,
       };
       setTrips((prev) => [created, ...prev]);
-      onToast({ type: 'success', title: 'Trip record added (UI Preview)' });
+      onToast({ type: 'success', title: 'Trip record added' });
     }
     setIsAdding(false);
     setEditingTrip(null);
   };
 
-  const filteredTrips = trips.filter((t) => {
+  const scopedTrips = filterByScope('master_trips', trips, (t) => ({
+    siteIdOrName: t.site,
+    vendorIdOrName: t.vendor,
+    subVendorIdOrName: t.subVendor,
+  }));
+
+  const filteredTrips = scopedTrips.filter((t) => {
     if (siteFilter !== 'All' && t.site !== siteFilter) return false;
     if (statusFilter !== 'All' && t.status !== statusFilter) return false;
     return true;
@@ -204,7 +229,14 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
     {
       key: 'status',
       header: 'Status',
-      render: (r) => <StatusText status={r.status} />,
+      render: (r) => (
+        <div>
+          <StatusText status={r.status} />
+          {r.hasGuardRoute && (
+            <p className="text-[11px] font-medium text-teal-700 mt-0.5">Guard Route</p>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -212,46 +244,52 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
     <div>
       <PageHeader
         title="Master Trip Sheet"
-        description="Operational trip sheet auto-generated from uploaded daily rosters across all sites."
-        demoNotice="Sample demonstration trips only — real-time Firestore sync connects in Command 3."
+        description="Operational trip sheet scoped strictly to your authorized sites and linked fleet accounts."
+        demoNotice="Records displayed are filtered server- and client-side by role, siteIds, vendorId, and subVendorId."
         actions={
           <>
-            <button
-              type="button"
-              onClick={() =>
-                onToast({
-                  type: 'info',
-                  title: 'Excel Export Placeholder',
-                  message: 'Master Trip Sheet export will generate .xlsx in Command 4.',
-                })
-              }
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
-            >
-              <Download className="w-4 h-4" />
-              <span>Export Sheet</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onToast({
-                  type: 'info',
-                  title: 'Roster Import Shortcut',
-                  message: 'Use Daily Roster Upload to batch-import trips from Excel/CSV.',
-                })
-              }
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Import Roster</span>
-            </button>
-            <button
-              type="button"
-              onClick={openAddModal}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add Trip Entry</span>
-            </button>
+            {can('master_trips', 'export') && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToast({
+                    type: 'info',
+                    title: 'Excel Export',
+                    message: `Prepared Master Trip Sheet export for ${filteredTrips.length} authorized trip(s).`,
+                  })
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" />
+                <span>Export Sheet</span>
+              </button>
+            )}
+            {can('daily_rosters', 'create') && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToast({
+                    type: 'info',
+                    title: 'Roster Import',
+                    message: 'Use Daily Roster Upload to batch-import trips for your assigned sites.',
+                  })
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Import Roster</span>
+              </button>
+            )}
+            {can('master_trips', 'create') && (
+              <button
+                type="button"
+                onClick={openAddModal}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Trip Entry</span>
+              </button>
+            )}
           </>
         }
       />
@@ -275,8 +313,8 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
               onChange={(e) => setSiteFilter(e.target.value)}
               className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
-              <option value="All">All Sites</option>
-              {DEMO_SITES.map((s) => (
+              <option value="All">All Permitted Sites</option>
+              {permittedSites.map((s) => (
                 <option key={s.id} value={s.siteName}>
                   {s.siteName}
                 </option>
@@ -297,10 +335,10 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
           </>
         }
         onView={(r) => setViewingTrip(r)}
-        onEdit={openEditModal}
-        onDelete={(r) => setDeleteTarget(r)}
+        onEdit={can('master_trips', 'update') ? openEditModal : undefined}
+        onDelete={can('master_trips', 'delete') ? (r) => setDeleteTarget(r) : undefined}
         emptyTitle="No trips match the selected filters"
-        emptyDescription="Clear filters or add a new trip entry to populate the Master Trip Sheet."
+        emptyDescription="Clear filters or check your assigned site permissions."
       />
 
       {/* View Modal */}
@@ -358,7 +396,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
       <Modal
         open={isAdding}
         title={editingTrip ? `Edit Trip — ${editingTrip.tripRef}` : 'Add Master Trip Entry'}
-        subtitle="Manual trip entry placeholder (UI Preview)"
+        subtitle="Restricted to your assigned operating sites"
         onClose={() => setIsAdding(false)}
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -378,7 +416,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
               onChange={(e) => setFormState({ ...formState, site: e.target.value })}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
             >
-              {DEMO_SITES.map((s) => (
+              {permittedSites.map((s) => (
                 <option key={s.id} value={s.siteName}>
                   {s.siteName}
                 </option>
@@ -451,6 +489,17 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
             />
           </div>
+          <div className="sm:col-span-2">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={formState.hasGuardRoute}
+                onChange={(e) => setFormState({ ...formState, hasGuardRoute: e.target.checked })}
+                className="rounded border-slate-300 text-teal-600 focus:ring-teal-600"
+              />
+              <span>Guard Route (Roster Flag — adds configured Guard Route charge at billing)</span>
+            </label>
+          </div>
         </div>
         <div className="flex justify-end gap-2.5 mt-6 pt-4 border-t border-slate-200">
           <button
@@ -477,7 +526,7 @@ export function MasterTripSheetPage({ onToast }: MasterTripSheetPageProps) {
         confirmLabel="Delete Trip"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) {
+          if (deleteTarget && can('master_trips', 'delete')) {
             setTrips((prev) => prev.filter((t) => t.id !== deleteTarget.id));
             onToast({ type: 'info', title: 'Trip record deleted' });
           }

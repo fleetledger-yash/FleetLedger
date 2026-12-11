@@ -13,9 +13,9 @@ export const STANDARD_CAB_TYPES = ['Sedan', 'SUV', 'Hatchback', 'Tempo Traveller
 export function createEmptyCabTypeMatrix(cabType: string): CabTypeRateMatrix {
   return {
     cabType,
-    clientRates: { fixedAmount: null, extraKmRate: null },
-    vendorRates: { fixedAmount: null, extraKmRate: null },
-    subVendorRates: { fixedAmount: null, extraKmRate: null },
+    clientRates: { fixedAmount: null, extraKmRate: null, guardRouteAmount: null },
+    vendorRates: { fixedAmount: null, extraKmRate: null, guardRouteAmount: null },
+    subVendorRates: { fixedAmount: null, extraKmRate: null, guardRouteAmount: null },
   };
 }
 
@@ -112,16 +112,24 @@ export function getDocumentTypeLabel(tier: RateTierType): string {
 
 export function hasConfiguredRates(tier: RateTierAmounts | undefined): boolean {
   if (!tier) return false;
-  return tier.fixedAmount !== null || tier.extraKmRate !== null;
+  return (
+    tier.fixedAmount !== null ||
+    tier.extraKmRate !== null ||
+    (tier.guardRouteAmount !== null && tier.guardRouteAmount !== undefined)
+  );
 }
 
 export function formatRateTierSummary(tier: RateTierAmounts | undefined): string {
-  if (!tier || (tier.fixedAmount === null && tier.extraKmRate === null)) {
+  if (!tier || !hasConfiguredRates(tier)) {
     return 'Not configured';
   }
   const fixedText = tier.fixedAmount !== null ? formatINR(tier.fixedAmount) : '₹0';
   const extraText = tier.extraKmRate !== null ? `${formatINR(tier.extraKmRate)}/km` : '₹0/km';
-  return `${fixedText} + ${extraText}`;
+  const guardText =
+    tier.guardRouteAmount !== null && tier.guardRouteAmount !== undefined
+      ? ` · Guard ${formatINR(tier.guardRouteAmount)}`
+      : '';
+  return `${fixedText} + ${extraText}${guardText}`;
 }
 
 export interface CalculateBillingParams {
@@ -130,6 +138,11 @@ export interface CalculateBillingParams {
   fixedAmount: number;
   extraKmRate: number;
   includedKmLimit: number;
+  guardRouteAmount?: number;
+  guardRouteCount?: number;
+  rateCardId?: string;
+  rateCardCode?: string;
+  rateCardVersion?: number;
   gstPercent: number;
   mode: 'trips' | 'summary';
   selectedTrips: FinalTripRecord[];
@@ -149,6 +162,11 @@ export function calculateBillingBreakdown(params: CalculateBillingParams): {
     fixedAmount,
     extraKmRate,
     includedKmLimit,
+    guardRouteAmount = 0,
+    guardRouteCount,
+    rateCardId,
+    rateCardCode,
+    rateCardVersion,
     gstPercent,
     mode,
     selectedTrips,
@@ -161,12 +179,14 @@ export function calculateBillingBreakdown(params: CalculateBillingParams): {
   const safeFixed = Math.max(0, fixedAmount);
   const safeExtraRate = Math.max(0, extraKmRate);
   const safeKmLimit = Math.max(0, includedKmLimit);
+  const safeGuardRate = Math.max(0, guardRouteAmount);
   const safeGst = Math.max(0, gstPercent);
 
   let tripCount = 0;
   let totalApprovedKm = 0;
   let billableExtraKm = 0;
   let tollCharges = 0;
+  let computedGuardCount = 0;
   let selectedTripRefs: string[] | undefined;
 
   if (mode === 'trips') {
@@ -180,6 +200,9 @@ export function calculateBillingBreakdown(params: CalculateBillingParams): {
         billableExtraKm += km - safeKmLimit;
       }
       tollCharges += trip.tollCharges ?? 0;
+      if (trip.hasGuardRoute) {
+        computedGuardCount += 1;
+      }
     }
     totalApprovedKm = Math.round(totalApprovedKm * 100) / 100;
     billableExtraKm = Math.round(billableExtraKm * 100) / 100;
@@ -191,9 +214,15 @@ export function calculateBillingBreakdown(params: CalculateBillingParams): {
     tollCharges = Math.max(0, manualTollCharges);
   }
 
+  const effectiveGuardCount =
+    typeof guardRouteCount === 'number' && Number.isFinite(guardRouteCount)
+      ? Math.max(0, Math.round(guardRouteCount))
+      : computedGuardCount;
+
   const baseCharge = Math.round(tripCount * safeFixed * 100) / 100;
   const extraKmCharge = Math.round(billableExtraKm * safeExtraRate * 100) / 100;
-  const subtotal = Math.round((baseCharge + extraKmCharge + tollCharges) * 100) / 100;
+  const guardRouteCharge = Math.round(effectiveGuardCount * safeGuardRate * 100) / 100;
+  const subtotal = Math.round((baseCharge + extraKmCharge + guardRouteCharge + tollCharges) * 100) / 100;
   const gstAmount = Math.round(((subtotal * safeGst) / 100) * 100) / 100;
   const grandTotal = Math.round((subtotal + gstAmount) * 100) / 100;
 
@@ -203,9 +232,15 @@ export function calculateBillingBreakdown(params: CalculateBillingParams): {
       slabId: slab.id,
       slabName: slab.slabName,
       cabCategory: cabCategory || slab.cabCategory,
+      ...(rateCardId ? { rateCardId } : {}),
+      ...(rateCardCode ? { rateCardCode } : {}),
+      ...(typeof rateCardVersion === 'number' ? { rateCardVersion } : {}),
       includedKmLimit: safeKmLimit,
       appliedFixedAmount: safeFixed,
       appliedExtraKmRate: safeExtraRate,
+      appliedGuardRouteAmount: safeGuardRate,
+      guardRouteCount: effectiveGuardCount,
+      guardRouteCharge,
       totalApprovedKm,
       billableExtraKm,
       baseCharge,
@@ -219,3 +254,4 @@ export function calculateBillingBreakdown(params: CalculateBillingParams): {
     },
   };
 }
+

@@ -1,3 +1,4 @@
+import { PAGE_TO_MODULE, getAllowedModuleRoles } from '../security/permissions';
 import { NavPageId, UserRole } from '../types/models';
 
 export interface NavItemConfig {
@@ -27,8 +28,6 @@ export interface NavItemConfig {
   allowedRoles: UserRole[];
 }
 
-const ALL_ADMIN_OPS: UserRole[] = ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'];
-
 export const NAVIGATION_ITEMS: NavItemConfig[] = [
   {
     id: 'dashboard',
@@ -36,7 +35,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Operational overview, site summaries, and pending queues',
     section: 'Overview',
     iconName: 'LayoutDashboard',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['dashboard']),
   },
   {
     id: 'daily-roster-upload',
@@ -44,7 +43,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Import daily Excel/CSV rosters and inspect upload history',
     section: 'Daily Operations',
     iconName: 'FileSpreadsheet',
-    allowedRoles: ALL_ADMIN_OPS,
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['daily-roster-upload']),
   },
   {
     id: 'master-trip-sheet',
@@ -52,7 +51,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Auto-generated daily trip sheet with cab, driver, and KM logs',
     section: 'Daily Operations',
     iconName: 'ClipboardList',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['master-trip-sheet']),
   },
   {
     id: 'final-trip-sheet',
@@ -60,7 +59,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Route KM, configurable extra KM buffer, manual tolls, and billing status',
     section: 'Daily Operations',
     iconName: 'FileCheck2',
-    allowedRoles: ALL_ADMIN_OPS,
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['final-trip-sheet']),
   },
   {
     id: 'client-management',
@@ -68,7 +67,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Corporate clients, billing contacts, and assigned operating sites',
     section: 'Masters & Fleet',
     iconName: 'Building2',
-    allowedRoles: ALL_ADMIN_OPS,
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['client-management']),
   },
   {
     id: 'vendor-management',
@@ -76,7 +75,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Master fleet vendors, payout profiles, and linked sites',
     section: 'Masters & Fleet',
     iconName: 'Truck',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['vendor-management']),
   },
   {
     id: 'sub-vendor-management',
@@ -84,7 +83,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Single & multi-cab owners, registered cabs, and permitted site checkboxes',
     section: 'Masters & Fleet',
     iconName: 'UsersRound',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['sub-vendor-management']),
   },
   {
     id: 'cab-management',
@@ -92,7 +91,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Vehicle registry, ownership mapping, and site authorizations',
     section: 'Masters & Fleet',
     iconName: 'Car',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['cab-management']),
   },
   {
     id: 'site-management',
@@ -100,15 +99,15 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Operating sites, site codes, managers, and local configuration',
     section: 'Masters & Fleet',
     iconName: 'MapPin',
-    allowedRoles: ALL_ADMIN_OPS,
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['site-management']),
   },
   {
     id: 'site-rate-slabs',
-    label: 'Rate Slab',
-    shortDescription: 'Configurable per-site rate slabs for clients, vendors, and sub-vendors',
+    label: 'Rate Cards & Slabs',
+    shortDescription: 'Site-wise Client, Vendor, Sub-Vendor rate cards, slabs, and Guard Route fees',
     section: 'Masters & Fleet',
     iconName: 'BadgeIndianRupee',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['site-rate-slabs']),
   },
   {
     id: 'billing-invoices',
@@ -116,7 +115,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Client billing batches, invoice tracking, and locked invoice register',
     section: 'Billing & Expenses',
     iconName: 'ReceiptText',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['billing-invoices']),
   },
   {
     id: 'sub-vendor-bills',
@@ -124,7 +123,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Cab-level earnings statements and vendor/sub-vendor bill tracking',
     section: 'Billing & Expenses',
     iconName: 'Wallet',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['sub-vendor-bills']),
   },
   {
     id: 'daily-cab-expenses',
@@ -132,7 +131,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Per-cab daily expense logging and approval queue',
     section: 'Billing & Expenses',
     iconName: 'Fuel',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['daily-cab-expenses']),
   },
   {
     id: 'monthly-settlements',
@@ -140,7 +139,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Cab-by-cab monthly gross billing, approved expenses, and net payable',
     section: 'Billing & Expenses',
     iconName: 'Landmark',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['monthly-settlements']),
   },
   {
     id: 'reports',
@@ -148,7 +147,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Site-wise, cab-wise, client, vendor, KM, toll, and outstanding reports',
     section: 'Insights & Admin',
     iconName: 'BarChart3',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Site Manager', 'Accounts / Finance Team', 'Vendor', 'Sub-Vendor'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['reports']),
   },
   {
     id: 'user-management',
@@ -156,7 +155,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'User accounts, 6-role RBAC assignments, and site-level scoping',
     section: 'Insights & Admin',
     iconName: 'UserCog',
-    allowedRoles: ['Super Admin'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['user-management']),
   },
   {
     id: 'settings',
@@ -164,7 +163,7 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Currency (INR), Asia/Kolkata timezone, KM buffer, and invoice templates',
     section: 'Insights & Admin',
     iconName: 'Settings',
-    allowedRoles: ['Super Admin', 'Accounts / Finance Team'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['settings']),
   },
   {
     id: 'audit-logs',
@@ -172,6 +171,6 @@ export const NAVIGATION_ITEMS: NavItemConfig[] = [
     shortDescription: 'Immutable activity history across rosters, trips, expenses, and invoices',
     section: 'Insights & Admin',
     iconName: 'History',
-    allowedRoles: ['Super Admin', 'Operations Admin', 'Accounts / Finance Team'],
+    allowedRoles: getAllowedModuleRoles(PAGE_TO_MODULE['audit-logs']),
   },
 ];

@@ -107,7 +107,11 @@ export function AppShell({
   const renderNavLinks = (isMobile = false) => (
     <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-2" aria-label="Main navigation">
       {sections.map((section) => {
-        const items = NAVIGATION_ITEMS.filter((item) => item.section === section);
+        const items = NAVIGATION_ITEMS.filter(
+          (item) => item.section === section && item.allowedRoles.includes(activeRole)
+        );
+        if (items.length === 0) return null;
+
         const isExpanded = openSection === section;
         const containsActivePage = items.some((item) => item.id === activePage);
 
@@ -145,7 +149,6 @@ export function AppShell({
                   {items.map((item) => {
                     const Icon = ICON_MAP[item.iconName];
                     const isActive = item.id === activePage;
-                    const rolePermitted = item.allowedRoles.includes(activeRole);
                     return (
                       <button
                         key={item.id}
@@ -157,9 +160,7 @@ export function AppShell({
                         className={`relative w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-md text-sm transition-all duration-150 text-left ${
                           isActive
                             ? 'text-white font-medium'
-                            : rolePermitted
-                              ? 'text-teal-100/80 hover:text-white hover:bg-teal-900/65 hover:translate-x-0.5'
-                              : 'text-teal-400/50 hover:text-teal-200 hover:bg-teal-900/35'
+                            : 'text-teal-100/80 hover:text-white hover:bg-teal-900/65 hover:translate-x-0.5'
                         }`}
                       >
                         {isActive && (
@@ -174,11 +175,6 @@ export function AppShell({
                           <Icon className="w-4 h-4 shrink-0" />
                           <span className="truncate">{item.label}</span>
                         </span>
-                        {!rolePermitted && (
-                          <span className="relative z-10 text-[11px] text-teal-300/60 shrink-0">
-                            Restricted
-                          </span>
-                        )}
                       </button>
                     );
                   })}
@@ -368,24 +364,32 @@ export function AppShell({
                         <ShieldCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
                         <span>Role: {activeRole}</span>
                       </div>
-                      {userProfile.siteIds.length > 0 && (
+                      {userProfile.role === 'Super Admin' ? (
+                        <p className="text-[11px] text-slate-500 mt-1">Sites: All Sites</p>
+                      ) : userProfile.siteIds.length > 0 ? (
                         <p className="text-[11px] text-slate-500 mt-1">
                           Sites: {userProfile.siteIds.join(', ')}
                         </p>
+                      ) : (
+                        <p className="text-[11px] text-amber-600 mt-1">No sites assigned</p>
                       )}
                     </div>
                     <div className="p-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileOpen(false);
-                          onSelectPage('settings');
-                        }}
-                        className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-teal-50 hover:text-teal-800 rounded-md transition-colors"
-                      >
-                        <Settings className="w-3.5 h-3.5" />
-                        <span>Application Settings</span>
-                      </button>
+                      {NAVIGATION_ITEMS.find((i) => i.id === 'settings')?.allowedRoles.includes(
+                        activeRole
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProfileOpen(false);
+                            onSelectPage('settings');
+                          }}
+                          className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 hover:bg-teal-50 hover:text-teal-800 rounded-md transition-colors"
+                        >
+                          <Settings className="w-3.5 h-3.5" />
+                          <span>Application Settings</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -404,17 +408,6 @@ export function AppShell({
             </div>
           </div>
         </header>
-
-        {/* Role Restriction Notice (Command 6 will enforce server-side rules) */}
-        {!activeNavItem.allowedRoles.includes(activeRole) && (
-          <div className="bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 text-xs text-amber-900">
-            <span>
-              <strong>Restricted Module:</strong> Your role (<strong>{activeRole}</strong>) does
-              not normally permit access to <strong>{activeNavItem.label}</strong>. Server-side
-              Firestore Security Rules will enforce full role &amp; site authorization in Command 6.
-            </span>
-          </div>
-        )}
 
         {/* Viewport Container */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">{children}</main>

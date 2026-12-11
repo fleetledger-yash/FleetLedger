@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { DEMO_AUDIT_LOGS, DEMO_SITES } from '../data/demoData';
+import { subscribeAuditLogs } from '../firebase/userProfileService';
+import { usePermissions } from '../security/usePermissions';
 import { AuditLogRecord } from '../types/models';
 import { formatDateTimeIST } from '../utils/formatters';
 import { ColumnDef, DataTable } from '../components/ui/DataTable';
@@ -7,13 +9,41 @@ import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
 
 export function AuditLogsPage() {
+  const { can, canSite, isSuperAdmin } = usePermissions();
+  const [liveLogs, setLiveLogs] = useState<AuditLogRecord[]>([]);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const [siteFilter, setSiteFilter] = useState('All');
   const [viewing, setViewing] = useState<AuditLogRecord | null>(null);
 
+  useEffect(() => {
+    if (!can('audit_logs', 'read')) return;
+    const unsubscribe = subscribeAuditLogs(
+      (records) => {
+        setLiveLogs(records);
+        setLiveError(null);
+      },
+      (err) => {
+        setLiveError(err);
+      }
+    );
+    return () => unsubscribe();
+  }, [can]);
+
+  const permittedSites = useMemo(
+    () => DEMO_SITES.filter((s) => canSite(s.siteName)),
+    [canSite]
+  );
+
+  const combinedLogs = useMemo(() => {
+    const merged = liveLogs.length > 0 ? [...liveLogs, ...DEMO_AUDIT_LOGS] : DEMO_AUDIT_LOGS;
+    if (isSuperAdmin) return merged;
+    return merged.filter((entry) => entry.site === 'All Sites' || canSite(entry.siteId ?? entry.site));
+  }, [liveLogs, isSuperAdmin, canSite]);
+
   const filtered =
     siteFilter === 'All'
-      ? DEMO_AUDIT_LOGS
-      : DEMO_AUDIT_LOGS.filter((a) => a.site === siteFilter || a.site === 'All Sites');
+      ? combinedLogs
+      : combinedLogs.filter((a) => a.site === siteFilter || a.site === 'All Sites');
 
   const columns: ColumnDef<AuditLogRecord>[] = [
     {
@@ -65,8 +95,14 @@ export function AuditLogsPage() {
     <div>
       <PageHeader
         title="Audit Logs"
-        description="Read-only chronological trail of roster uploads, KM edits, expense approvals, rate changes, and invoice locks."
-        demoNotice="Sample audit events — immutable server-side audit logging connects in Command 3."
+        description="Read-only immutable chronological trail of role changes, roster uploads, KM edits, expense approvals, rate changes, and invoice locks."
+        demoNotice={
+          liveLogs.length > 0
+            ? `Showing ${liveLogs.length} live Firestore audit entries alongside sample operational logs.`
+            : liveError
+              ? `Preview audit entries displayed (Firestore stream note: ${liveError}).`
+              : 'Immutable audit trail — edits and deletions are blocked by Firestore Security Rules.'
+        }
       />
 
       <DataTable
@@ -86,8 +122,8 @@ export function AuditLogsPage() {
             onChange={(e) => setSiteFilter(e.target.value)}
             className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
           >
-            <option value="All">All Sites</option>
-            {DEMO_SITES.map((s) => (
+            <option value="All">All Permitted Sites</option>
+            {permittedSites.map((s) => (
               <option key={s.id} value={s.siteName}>
                 {s.siteName}
               </option>

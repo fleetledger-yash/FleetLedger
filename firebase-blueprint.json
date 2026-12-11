@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authorized application user profile with RBAC role, site scope, and activation flag.",
+      "description": "Authorized application user profile keyed by Firebase Auth UID with RBAC role, site scope, optional vendor/subVendor ownership links, and activation status.",
       "type": "object",
       "properties": {
         "uid": {
@@ -13,20 +13,17 @@
         },
         "fullName": {
           "type": "string",
-          "description": "Full display name of the user.",
           "minLength": 1,
           "maxLength": 120
         },
         "email": {
           "type": "string",
           "format": "email",
-          "description": "Verified email address of the user.",
           "minLength": 3,
           "maxLength": 254
         },
         "role": {
           "type": "string",
-          "description": "Assigned RBAC role.",
           "enum": [
             "Super Admin",
             "Operations Admin",
@@ -38,95 +35,532 @@
         },
         "siteIds": {
           "type": "array",
-          "description": "List of site IDs the user is permitted to access."
+          "description": "Permitted site document IDs."
         },
         "vendorId": {
           "type": "string",
-          "description": "Optional linked vendor document ID."
+          "description": "Optional linked vendor document ID when role is Vendor."
         },
         "subVendorId": {
           "type": "string",
-          "description": "Optional linked sub-vendor document ID."
+          "description": "Optional linked sub-vendor document ID when role is Sub-Vendor."
         },
         "active": {
-          "type": "boolean",
-          "description": "Whether the account is currently active."
+          "type": "boolean"
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server-generated creation timestamp."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server-generated last update timestamp."
+          "format": "date-time"
         }
       },
-      "required": [
-        "uid",
-        "fullName",
-        "email",
-        "role",
-        "siteIds",
-        "active",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["uid", "fullName", "email", "role", "siteIds", "active", "createdAt", "updatedAt"]
+    },
+    "OrganizationSettings": {
+      "title": "OrganizationSettings",
+      "description": "Organization-wide regional defaults, billing controls, and Google Maps KM configuration.",
+      "type": "object",
+      "properties": {
+        "organizationName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "legalName": { "type": "string", "maxLength": 160 },
+        "supportEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "supportPhone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 300 },
+        "gstin": { "type": "string", "maxLength": 32 },
+        "currency": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "timezone": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "googleMapsBufferKm": { "type": "number" },
+        "invoicePrefix": { "type": "string", "maxLength": 40 },
+        "gstMode": { "type": "string", "maxLength": 120 },
+        "preventDuplicateRosters": { "type": "boolean" },
+        "lockIssuedInvoices": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["organizationName", "currency", "timezone", "preventDuplicateRosters", "lockIssuedInvoices", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "Site": {
+      "title": "Site",
+      "description": "Operating hub/site master record with contact metadata, assigned clients, regional defaults, and audit fields.",
+      "type": "object",
+      "properties": {
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "siteName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "siteCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "contactNumber": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "assignedClientIds": { "type": "array" },
+        "assignedManagers": { "type": "array" },
+        "bufferKmConfig": { "type": "string", "maxLength": 120 },
+        "timezone": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "currency": { "type": "string", "minLength": 2, "maxLength": 12 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siteId", "siteName", "siteCode", "timezone", "currency", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SiteCodeReservation": {
+      "title": "SiteCodeReservation",
+      "description": "Normalized unique siteCode lock mapping to active siteId.",
+      "type": "object",
+      "properties": {
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "siteCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siteId", "siteCode", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Corporate client master record with contact details, configurable billing policy, multi-site assignments, and audit metadata.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "legalName": { "type": "string", "maxLength": 160 },
+        "clientCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "contactPerson": { "type": "string", "maxLength": 120 },
+        "mobileNumber": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "billingEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "billingAddress": { "type": "string", "maxLength": 300 },
+        "city": { "type": "string", "maxLength": 80 },
+        "state": { "type": "string", "maxLength": 80 },
+        "country": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "pincode": { "type": "string", "maxLength": 16 },
+        "gstNumber": { "type": "string", "maxLength": 32 },
+        "paymentTerms": { "type": "string", "maxLength": 120 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "siteIds": { "type": "array" },
+        "invoiceGroupingPreference": { "type": "string", "maxLength": 120 },
+        "groupBySite": { "type": "boolean" },
+        "groupByBillingPeriod": { "type": "boolean" },
+        "billingContactName": { "type": "string", "maxLength": 120 },
+        "taxGstConfig": { "type": "string", "maxLength": 160 },
+        "invoiceNotes": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clientId", "clientName", "clientCode", "country", "siteId", "siteIds", "invoiceGroupingPreference", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "ClientCodeReservation": {
+      "title": "ClientCodeReservation",
+      "description": "Normalized unique clientCode index locking duplicates.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientCode": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clientId", "clientCode", "updatedAt"]
+    },
+    "Vendor": {
+      "title": "Vendor",
+      "description": "Master fleet vendor organization linked to one or more siteIds.",
+      "type": "object",
+      "properties": {
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "siteIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["vendorId", "vendorName", "siteIds", "active", "createdAt", "updatedAt"]
+    },
+    "SubVendor": {
+      "title": "SubVendor",
+      "description": "Sub-vendor or individual owner linked to a parent vendor and permitted siteIds.",
+      "type": "object",
+      "properties": {
+        "subVendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subVendorName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "siteIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["subVendorId", "subVendorName", "vendorId", "siteIds", "active", "createdAt", "updatedAt"]
+    },
+    "Cab": {
+      "title": "Cab",
+      "description": "Registered fleet vehicle with Company, Vendor, or Sub-Vendor ownership, compliance expiry dates, and multi-site authorizations.",
+      "type": "object",
+      "properties": {
+        "cabId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "registrationNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "cabNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "vehicleMake": { "type": "string", "maxLength": 80 },
+        "vehicleModel": { "type": "string", "maxLength": 100 },
+        "vehicleType": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "vehicleCategory": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "seatingCapacity": { "type": "integer" },
+        "ownershipType": { "type": "string", "enum": ["COMPANY_OWNED", "VENDOR_OWNED", "SUBVENDOR_OWNED"] },
+        "ownerType": { "type": "string", "enum": ["COMPANY_OWNED", "VENDOR_OWNED", "SUBVENDOR_OWNED", "OWNED_BY_VENDOR", "OWNED_BY_SUBVENDOR", "Vendor", "Sub-Vendor", "Company"] },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string" },
+        "subVendorId": { "type": "string" },
+        "vendorAccessAuthorized": { "type": "boolean" },
+        "ownerName": { "type": "string", "maxLength": 140 },
+        "driverName": { "type": "string", "maxLength": 120 },
+        "driverMobile": { "type": "string", "maxLength": 32 },
+        "driverPhone": { "type": "string", "maxLength": 32 },
+        "insuranceExpiryDate": { "type": "string", "maxLength": 16 },
+        "permitExpiryDate": { "type": "string", "maxLength": 16 },
+        "fitnessExpiryDate": { "type": "string", "maxLength": 16 },
+        "remarks": { "type": "string", "maxLength": 500 },
+        "permittedSiteIds": { "type": "array" },
+        "siteIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["registrationNumber", "ownershipType", "ownerId", "permittedSiteIds", "siteIds", "active", "createdAt", "updatedAt"]
+    },
+    "CabCodeReservation": {
+      "title": "CabCodeReservation",
+      "description": "Normalized uppercase cab registration number lock index preventing duplicate cabs.",
+      "type": "object",
+      "properties": {
+        "cabId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "registrationNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cabId", "registrationNumber", "updatedAt"]
+    },
+    "DailyRoster": {
+      "title": "DailyRoster",
+      "description": "Uploaded daily transport roster staged for a specific site.",
+      "type": "object",
+      "properties": {
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "rosterDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Staged", "Approved", "DuplicateBlocked"] },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["siteId", "fileName", "rosterDate", "status", "uploadedByUid", "createdAt", "updatedAt"]
+    },
+    "MasterTrip": {
+      "title": "MasterTrip",
+      "description": "Site-scoped trip log with cab, vendor/sub-vendor attribution, odometer KM, Maps KM, and toll charges.",
+      "type": "object",
+      "properties": {
+        "tripRef": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cabId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subVendorId": { "type": "string" },
+        "kmValue": { "type": "number" },
+        "tollCharges": { "type": "number" },
+        "status": { "type": "string", "enum": ["Open", "Verified", "Locked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tripRef", "siteId", "cabId", "vendorId", "kmValue", "tollCharges", "status", "createdAt", "updatedAt"]
+    },
+    "RateSlab": {
+      "title": "RateSlab",
+      "description": "Site-specific multi-tier rate slab (Client, Vendor, Sub-Vendor rates across Sedan, SUV, etc.).",
+      "type": "object",
+      "properties": {
+        "slabName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cabCategory": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slabName", "siteId", "cabCategory", "active", "createdAt", "updatedAt"]
+    },
+    "RateCard": {
+      "title": "RateCard",
+      "description": "Site-wise Client Billing, Vendor Payable, or Sub-Vendor Payable rate card with calculation method, slabs, Guard Route configuration, effective period, and version protection.",
+      "type": "object",
+      "properties": {
+        "rateCardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rateCardName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "rateCardCode": { "type": "string", "minLength": 2, "maxLength": 36 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rateType": { "type": "string", "enum": ["CLIENT_BILLING", "VENDOR_PAYABLE", "SUBVENDOR_PAYABLE"] },
+        "clientId": { "type": "string" },
+        "vendorId": { "type": "string" },
+        "subVendorId": { "type": "string" },
+        "vehicleType": { "type": "string", "maxLength": 40 },
+        "vehicleCategory": { "type": "string", "maxLength": 40 },
+        "calculationMethod": { "type": "string", "enum": ["", "FIXED_TRIP", "PER_KM", "SLAB_BASED", "HOURLY", "PACKAGE"] },
+        "fixedTripAmount": { "type": "number" },
+        "fixedTripRoutes": { "type": "array" },
+        "perKmRate": { "type": "number" },
+        "kmCalculationBasis": { "type": "string", "enum": ["", "BILLABLE_KM", "BASE_KM"] },
+        "hourlyRate": { "type": "number" },
+        "minimumBillableHours": { "type": "number" },
+        "additionalHourRate": { "type": "number" },
+        "packageAmount": { "type": "number" },
+        "packageIncludedKm": { "type": "number" },
+        "packageIncludedHours": { "type": "number" },
+        "packageExtraKmRate": { "type": "number" },
+        "packageExtraHourRate": { "type": "number" },
+        "slabEvaluationMode": { "type": "string", "enum": ["", "INCREMENTAL", "FINAL_SLAB_REACHED"] },
+        "slabs": { "type": "array" },
+        "guardRouteEnabled": { "type": "boolean" },
+        "guardRouteAmount": { "type": "number" },
+        "guardRouteNotes": { "type": "string", "maxLength": 300 },
+        "effectiveFrom": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "effectiveTo": { "type": "string", "maxLength": 10 },
+        "status": { "type": "string", "enum": ["DRAFT", "ACTIVE", "EXPIRED", "INACTIVE"] },
+        "versionNumber": { "type": "integer" },
+        "previousVersionId": { "type": "string" },
+        "isDemoPlaceholder": { "type": "boolean" },
+        "approvedByUid": { "type": "string" },
+        "activatedByUid": { "type": "string" },
+        "deactivatedByUid": { "type": "string" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rateCardId", "rateCardName", "rateCardCode", "siteId", "rateType", "effectiveFrom", "status", "versionNumber", "isDemoPlaceholder", "guardRouteEnabled", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RateCardCodeReservation": {
+      "title": "RateCardCodeReservation",
+      "description": "Normalized uppercase rateCardCode lock index preventing duplicate codes.",
+      "type": "object",
+      "properties": {
+        "rateCardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rateCardCode": { "type": "string", "minLength": 2, "maxLength": 36 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["rateCardId", "rateCardCode", "updatedAt"]
+    },
+    "RateCardVersion": {
+      "title": "RateCardVersion",
+      "description": "Immutable append-only historical snapshot of a Rate Card version for billing auditability.",
+      "type": "object",
+      "properties": {
+        "versionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rateCardId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rateCardCode": { "type": "string", "minLength": 2, "maxLength": 36 },
+        "rateCardName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "versionNumber": { "type": "integer" },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rateType": { "type": "string", "enum": ["CLIENT_BILLING", "VENDOR_PAYABLE", "SUBVENDOR_PAYABLE"] },
+        "partyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "statusAtSnapshot": { "type": "string", "enum": ["DRAFT", "ACTIVE", "EXPIRED", "INACTIVE"] },
+        "snapshotJson": { "type": "string", "minLength": 2, "maxLength": 24000 },
+        "actionLabel": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["versionId", "rateCardId", "rateCardCode", "rateCardName", "versionNumber", "siteId", "rateType", "partyId", "statusAtSnapshot", "snapshotJson", "actionLabel", "actorUid", "createdAt"]
+    },
+    "ClientInvoice": {
+      "title": "ClientInvoice",
+      "description": "Site-scoped client invoice with terminal Issued (Locked) state.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Approved", "Issued (Locked)"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "siteId", "clientName", "amount", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "VendorBill": {
+      "title": "VendorBill",
+      "description": "Site-scoped Vendor or Sub-Vendor billing statement isolated by vendorId/subVendorId.",
+      "type": "object",
+      "properties": {
+        "billNumber": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subVendorId": { "type": "string" },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Draft", "Approved", "Issued (Locked)"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["billNumber", "siteId", "vendorId", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "DailyCabExpense": {
+      "title": "DailyCabExpense",
+      "description": "Cab-isolated daily expense submitted by Operations or the Sub-Vendor owning that cab.",
+      "type": "object",
+      "properties": {
+        "cabId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cabNumber": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subVendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "expenseType": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["cabId", "cabNumber", "siteId", "vendorId", "subVendorId", "expenseType", "amount", "status", "submittedByUid", "createdAt", "updatedAt"]
+    },
+    "MonthlySettlement": {
+      "title": "MonthlySettlement",
+      "description": "Monthly payout settlement scoped to siteId and Vendor/Sub-Vendor owner.",
+      "type": "object",
+      "properties": {
+        "settlementRef": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "vendorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subVendorId": { "type": "string" },
+        "netPayout": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pending Approval", "Approved", "Paid"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settlementRef", "siteId", "vendorId", "netPayout", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Append-only immutable audit log entry for RBAC changes, approvals, and financial actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actorRole": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "module": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "recordRef": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "targetUid": { "type": "string" },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "site": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "beforeValue": { "type": "string", "maxLength": 500 },
+        "afterValue": { "type": "string", "maxLength": 500 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorName", "actorRole", "module", "action", "recordRef", "siteId", "site", "summary", "createdAt"]
     },
     "SystemConnectionTest": {
       "title": "SystemConnectionTest",
       "description": "Isolated diagnostic record used to verify Cloud Firestore CRUD and real-time onSnapshot listeners.",
       "type": "object",
       "properties": {
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 140
-        },
-        "message": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 500
-        },
-        "counter": {
-          "type": "integer"
-        },
-        "sourceLabel": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "counter": { "type": "integer" },
+        "sourceLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": [
-        "title",
-        "message",
-        "counter",
-        "sourceLabel",
-        "createdAt",
-        "updatedAt"
-      ]
+      "required": ["title", "message", "counter", "sourceLabel", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
-      "schema": {
-        "$ref": "#/entities/UserProfile"
-      },
-      "description": "User profiles keyed by Firebase Auth UID for role-based access control."
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles keyed strictly by Firebase Auth UID."
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/OrganizationSettings" },
+      "description": "Organization configuration document."
+    },
+    "/sites/{siteId}": {
+      "schema": { "$ref": "#/entities/Site" },
+      "description": "Operating hub sites."
+    },
+    "/site_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/SiteCodeReservation" },
+      "description": "Unique uppercase siteCode index locking duplicates."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Corporate clients scoped by siteId/siteIds."
+    },
+    "/client_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/ClientCodeReservation" },
+      "description": "Unique uppercase clientCode index preventing duplicates."
+    },
+    "/vendors/{vendorId}": {
+      "schema": { "$ref": "#/entities/Vendor" },
+      "description": "Master vendors scoped by vendorId and siteIds."
+    },
+    "/sub_vendors/{subVendorId}": {
+      "schema": { "$ref": "#/entities/SubVendor" },
+      "description": "Sub-vendors scoped by subVendorId, vendorId, and siteIds."
+    },
+    "/cabs/{cabId}": {
+      "schema": { "$ref": "#/entities/Cab" },
+      "description": "Registered fleet cabs owned by Company, Vendors, or Sub-Vendors."
+    },
+    "/cab_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/CabCodeReservation" },
+      "description": "Unique uppercase cab registration number index locking duplicates."
+    },
+    "/daily_rosters/{rosterId}": {
+      "schema": { "$ref": "#/entities/DailyRoster" },
+      "description": "Daily uploaded site rosters."
+    },
+    "/master_trips/{tripId}": {
+      "schema": { "$ref": "#/entities/MasterTrip" },
+      "description": "Site-scoped master and final trip records."
+    },
+    "/rate_slabs/{slabId}": {
+      "schema": { "$ref": "#/entities/RateSlab" },
+      "description": "Site-wise Client/Vendor/Sub-Vendor rate tier matrix compatibility records."
+    },
+    "/rate_cards/{rateCardId}": {
+      "schema": { "$ref": "#/entities/RateCard" },
+      "description": "Site-wise Client Billing, Vendor Payable, and Sub-Vendor Payable rate cards with Guard Route and slabs."
+    },
+    "/rate_card_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/RateCardCodeReservation" },
+      "description": "Unique uppercase rateCardCode index preventing duplicates."
+    },
+    "/rate_card_versions/{versionId}": {
+      "schema": { "$ref": "#/entities/RateCardVersion" },
+      "description": "Append-only immutable rate card historical versions."
+    },
+    "/client_invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/ClientInvoice" },
+      "description": "Site-scoped client invoices."
+    },
+    "/vendor_bills/{billId}": {
+      "schema": { "$ref": "#/entities/VendorBill" },
+      "description": "Vendor and Sub-Vendor billing statements."
+    },
+    "/daily_cab_expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/DailyCabExpense" },
+      "description": "Cab-isolated daily expense claims."
+    },
+    "/monthly_settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/MonthlySettlement" },
+      "description": "Monthly payout settlements."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only immutable RBAC and financial audit logs."
     },
     "/system_connection_tests/{docId}": {
-      "schema": {
-        "$ref": "#/entities/SystemConnectionTest"
-      },
+      "schema": { "$ref": "#/entities/SystemConnectionTest" },
       "description": "Diagnostic documents for verifying live Firestore synchronization in Settings."
     }
   }

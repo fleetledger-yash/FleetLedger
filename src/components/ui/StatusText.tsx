@@ -52,7 +52,8 @@ export function StatusText({ status }: StatusTextProps) {
     normalized.includes('rejected') ||
     normalized.includes('overdue') ||
     normalized.includes('blocked') ||
-    normalized.includes('suspended')
+    normalized.includes('suspended') ||
+    normalized.includes('expired')
   ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 whitespace-nowrap">

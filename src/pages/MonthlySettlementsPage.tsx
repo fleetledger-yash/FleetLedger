@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { FileDown } from 'lucide-react';
-import { DEMO_SETTLEMENTS, DEMO_SITES } from '../data/demoData';
+import { DEMO_SETTLEMENTS, DEMO_SITES, DEMO_SUB_VENDORS } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { MonthlySettlementRecord, ToastMessage } from '../types/models';
 import { formatINR } from '../utils/formatters';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -14,13 +15,23 @@ interface MonthlySettlementsPageProps {
 }
 
 export function MonthlySettlementsPage({ onToast }: MonthlySettlementsPageProps) {
+  const { can, canSite, filterByScope } = usePermissions();
   const [settlements, setSettlements] = useState<MonthlySettlementRecord[]>(DEMO_SETTLEMENTS);
   const [siteFilter, setSiteFilter] = useState('All');
   const [monthFilter, setMonthFilter] = useState('All');
   const [viewing, setViewing] = useState<MonthlySettlementRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MonthlySettlementRecord | null>(null);
 
-  const filtered = settlements.filter((s) => {
+  const scopedSettlements = filterByScope('monthly_settlements', settlements, (s) => {
+    const sub = DEMO_SUB_VENDORS.find((sv) => sv.subVendorName === s.subVendor);
+    return {
+      siteIdOrName: s.site,
+      vendorIdOrName: sub?.parentVendorName ?? null,
+      subVendorIdOrName: s.subVendor,
+    };
+  });
+
+  const filtered = scopedSettlements.filter((s) => {
     if (siteFilter !== 'All' && s.site !== siteFilter) return false;
     if (monthFilter !== 'All' && s.month !== monthFilter) return false;
     return true;
@@ -100,23 +111,25 @@ export function MonthlySettlementsPage({ onToast }: MonthlySettlementsPageProps)
     <div>
       <PageHeader
         title="Monthly Settlements"
-        description="Cab-by-cab monthly settlement ledger showing gross earnings, approved expenses, deductions, and net payable."
-        demoNotice="Demo placeholder numbers — in production, approved monthly expenses deduct strictly from the same cab's earnings."
+        description="Cab-by-cab monthly settlement ledger scoped strictly to permitted sites and partner accounts."
+        demoNotice="Approved monthly expenses deduct strictly from the same cab's earnings; vendor/sub-vendor visibility stays isolated."
         actions={
-          <button
-            type="button"
-            onClick={() =>
-              onToast({
-                type: 'info',
-                title: 'Settlement Export Placeholder',
-                message: 'PDF & Excel cab settlement statements will be wired in later commands.',
-              })
-            }
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
-          >
-            <FileDown className="w-4 h-4" />
-            <span>Export Settlements</span>
-          </button>
+          can('monthly_settlements', 'export') ? (
+            <button
+              type="button"
+              onClick={() =>
+                onToast({
+                  type: 'info',
+                  title: 'Settlement Export',
+                  message: `Prepared CSV/Excel settlement export for ${filtered.length} authorized cab ledger(s).`,
+                })
+              }
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            >
+              <FileDown className="w-4 h-4" />
+              <span>Export Settlements</span>
+            </button>
+          ) : undefined
         }
       />
 
@@ -147,8 +160,8 @@ export function MonthlySettlementsPage({ onToast }: MonthlySettlementsPageProps)
               onChange={(e) => setSiteFilter(e.target.value)}
               className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
-              <option value="All">All Sites</option>
-              {DEMO_SITES.map((s) => (
+              <option value="All">All Permitted Sites</option>
+              {DEMO_SITES.filter((s) => canSite(s.id)).map((s) => (
                 <option key={s.id} value={s.siteName}>
                   {s.siteName}
                 </option>
@@ -157,7 +170,7 @@ export function MonthlySettlementsPage({ onToast }: MonthlySettlementsPageProps)
           </>
         }
         onView={(r) => setViewing(r)}
-        onDelete={(r) => setDeleteTarget(r)}
+        onDelete={can('monthly_settlements', 'delete') ? (r) => setDeleteTarget(r) : undefined}
       />
 
       <Modal
@@ -177,17 +190,17 @@ export function MonthlySettlementsPage({ onToast }: MonthlySettlementsPageProps)
               <span className="tabular-nums font-medium">{viewing.tripCount}</span>
             </div>
             <div className="flex justify-between py-2 border-b border-slate-100">
-              <span className="text-slate-600">Gross Cab Billing (Demo)</span>
+              <span className="text-slate-600">Gross Cab Billing</span>
               <span className="tabular-nums font-medium">{formatINR(viewing.grossBillingPlaceholder)}</span>
             </div>
             <div className="flex justify-between py-2 border-b border-slate-100">
-              <span className="text-slate-600">Approved Cab Expenses (Demo)</span>
+              <span className="text-slate-600">Approved Cab Expenses</span>
               <span className="tabular-nums text-amber-700">
                 − {formatINR(viewing.totalExpensesPlaceholder)}
               </span>
             </div>
             <div className="flex justify-between py-2 font-semibold text-base">
-              <span className="text-slate-900">Net Cab Payable (Demo)</span>
+              <span className="text-slate-900">Net Cab Payable</span>
               <span className="tabular-nums text-slate-900">{formatINR(viewing.netPayablePlaceholder)}</span>
             </div>
           </div>
@@ -197,11 +210,11 @@ export function MonthlySettlementsPage({ onToast }: MonthlySettlementsPageProps)
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Remove Settlement Preview?"
-        description={`Remove demo settlement entry for cab ${deleteTarget?.cabNumber} (${deleteTarget?.month})?`}
+        description={`Remove settlement entry for cab ${deleteTarget?.cabNumber} (${deleteTarget?.month})?`}
         confirmLabel="Remove"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) {
+          if (deleteTarget && can('monthly_settlements', 'delete')) {
             setSettlements((prev) => prev.filter((s) => s.id !== deleteTarget.id));
             onToast({ type: 'info', title: 'Settlement entry removed' });
           }

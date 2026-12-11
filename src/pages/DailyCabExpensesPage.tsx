@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, Plus, X } from 'lucide-react';
-import { DEMO_CABS, DEMO_EXPENSES, DEMO_SITES } from '../data/demoData';
+import { DEMO_CABS, DEMO_EXPENSES, DEMO_SITES, DEMO_SUB_VENDORS } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { DailyCabExpenseRecord, ToastMessage } from '../types/models';
 import { formatDateIST, formatINR } from '../utils/formatters';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -14,6 +15,7 @@ interface DailyCabExpensesPageProps {
 }
 
 export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
+  const { can, canRecord, filterByScope } = usePermissions();
   const [expenses, setExpenses] = useState<DailyCabExpenseRecord[]>(DEMO_EXPENSES);
   const [statusFilter, setStatusFilter] = useState('All');
   const [modalOpen, setModalOpen] = useState(false);
@@ -23,24 +25,92 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
     action: 'Approve' | 'Reject' | 'Delete';
   } | null>(null);
 
+  const permittedCabs = useMemo(
+    () =>
+      DEMO_CABS.filter((cab) => {
+        const sub = DEMO_SUB_VENDORS.find((sv) => sv.subVendorName === cab.ownerName);
+        return canRecord('daily_expenses', 'create', {
+          siteIdsOrNames: cab.permittedSites,
+          vendorIdOrName: sub?.parentVendorName ?? (cab.ownerType === 'Vendor' ? cab.ownerName : null),
+          subVendorIdOrName: cab.ownerType === 'Sub-Vendor' ? cab.ownerName : null,
+          ownerType: cab.ownerType,
+          ownerName: cab.ownerName,
+        });
+      }),
+    [canRecord]
+  );
+
   const [form, setForm] = useState({
     expenseDate: '2026-12-08',
-    cabNumber: DEMO_CABS[0].cabNumber,
-    siteName: DEMO_SITES[0].siteName,
+    cabNumber: '',
+    siteName: '',
     expenseCategory: 'Fuel' as DailyCabExpenseRecord['expenseCategory'],
     amount: '',
     description: '',
   });
 
-  const selectedCab = DEMO_CABS.find((c) => c.cabNumber === form.cabNumber);
+  const effectiveCabNumber = form.cabNumber || permittedCabs[0]?.cabNumber || '';
+  const selectedCab = permittedCabs.find((c) => c.cabNumber === effectiveCabNumber) ?? null;
+  const cabPermittedSites = useMemo(() => {
+    if (!selectedCab) return [];
+    return selectedCab.permittedSites;
+  }, [selectedCab]);
+  const effectiveSiteName =
+    (form.siteName && cabPermittedSites.includes(form.siteName) ? form.siteName : cabPermittedSites[0]) ||
+    DEMO_SITES[0].siteName;
+
+  const openLogModal = () => {
+    const firstCab = permittedCabs[0];
+    setForm({
+      expenseDate: '2026-12-08',
+      cabNumber: firstCab?.cabNumber ?? '',
+      siteName: firstCab?.permittedSites[0] ?? '',
+      expenseCategory: 'Fuel',
+      amount: '',
+      description: '',
+    });
+    setModalOpen(true);
+  };
 
   const handleSave = () => {
+    if (!can('daily_expenses', 'create')) {
+      onToast({ type: 'error', title: 'Permission denied', message: 'Your role cannot submit cab expenses.' });
+      return;
+    }
+
+    const targetCab = permittedCabs.find((c) => c.cabNumber === effectiveCabNumber);
+    if (!targetCab) {
+      onToast({
+        type: 'error',
+        title: 'Cab authorization denied',
+        message: 'You can only submit daily expenses against your own registered and site-permitted cabs.',
+      });
+      return;
+    }
+
+    const sub = DEMO_SUB_VENDORS.find((sv) => sv.subVendorName === targetCab.ownerName);
+    const hasCabScope = canRecord('daily_expenses', 'create', {
+      siteIdOrName: effectiveSiteName,
+      vendorIdOrName: sub?.parentVendorName ?? (targetCab.ownerType === 'Vendor' ? targetCab.ownerName : null),
+      subVendorIdOrName: targetCab.ownerType === 'Sub-Vendor' ? targetCab.ownerName : null,
+      ownerType: targetCab.ownerType,
+      ownerName: targetCab.ownerName,
+    });
+    if (!hasCabScope) {
+      onToast({
+        type: 'error',
+        title: 'Site or ownership violation blocked',
+        message: `Cab ${targetCab.cabNumber} is not authorized under your account for site ${effectiveSiteName}.`,
+      });
+      return;
+    }
+
     const amountNum = Number(form.amount);
-    if (!form.cabNumber || !form.amount || Number.isNaN(amountNum) || amountNum <= 0) {
+    if (!targetCab.cabNumber || !form.amount || Number.isNaN(amountNum) || amountNum <= 0) {
       onToast({
         type: 'error',
         title: 'Invalid expense entry',
-        message: 'Select a specific cab number and enter a positive INR amount.',
+        message: 'Select a permitted cab number and enter a positive INR amount.',
       });
       return;
     }
@@ -48,9 +118,9 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
     const created: DailyCabExpenseRecord = {
       id: `exp-${Date.now()}`,
       expenseDate: form.expenseDate,
-      cabNumber: form.cabNumber,
-      subVendor: selectedCab?.ownerName ?? 'Sub-Vendor',
-      siteName: form.siteName,
+      cabNumber: targetCab.cabNumber,
+      subVendor: targetCab.ownerName,
+      siteName: effectiveSiteName,
       expenseCategory: form.expenseCategory,
       amount: amountNum,
       description: form.description || 'Daily cab expense entry',
@@ -62,8 +132,8 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
     setForm({ ...form, amount: '', description: '' });
     onToast({
       type: 'success',
-      title: 'Expense logged against cab (UI Preview)',
-      message: `Tagged strictly to ${created.cabNumber} for approval.`,
+      title: 'Expense logged against cab',
+      message: `Tagged strictly to ${created.cabNumber} (${created.siteName}) for approval.`,
     });
   };
 
@@ -71,23 +141,44 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
     if (!confirmAction) return;
     const { expense, action } = confirmAction;
     if (action === 'Delete') {
+      if (!can('daily_expenses', 'delete')) {
+        onToast({ type: 'error', title: 'Delete permission denied' });
+        setConfirmAction(null);
+        return;
+      }
       setExpenses((prev) => prev.filter((e) => e.id !== expense.id));
       onToast({ type: 'info', title: 'Expense entry deleted' });
     } else {
+      if (!can('daily_expenses', 'approve')) {
+        onToast({ type: 'error', title: 'Approval permission denied' });
+        setConfirmAction(null);
+        return;
+      }
       const nextStatus = action === 'Approve' ? 'Approved' : 'Rejected';
       setExpenses((prev) =>
         prev.map((e) => (e.id === expense.id ? { ...e, approvalStatus: nextStatus } : e))
       );
       onToast({
         type: action === 'Approve' ? 'success' : 'warning',
-        title: `Expense ${nextStatus.toLowerCase()} (UI Preview)`,
+        title: `Expense ${nextStatus.toLowerCase()}`,
       });
     }
     setConfirmAction(null);
   };
 
+  const scopedExpenses = filterByScope('daily_expenses', expenses, (e) => {
+    const sub = DEMO_SUB_VENDORS.find((sv) => sv.subVendorName === e.subVendor);
+    return {
+      siteIdOrName: e.siteName,
+      vendorIdOrName: sub?.parentVendorName ?? null,
+      subVendorIdOrName: e.subVendor,
+    };
+  });
+
   const filtered =
-    statusFilter === 'All' ? expenses : expenses.filter((e) => e.approvalStatus === statusFilter);
+    statusFilter === 'All'
+      ? scopedExpenses
+      : scopedExpenses.filter((e) => e.approvalStatus === statusFilter);
 
   const columns: ColumnDef<DailyCabExpenseRecord>[] = [
     {
@@ -107,7 +198,12 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
     {
       key: 'subVendor',
       header: 'Sub-Vendor',
-      render: (r) => <span className="text-xs">{r.subVendor}</span>,
+      render: (r) => (
+        <div className="text-xs">
+          <p className="text-slate-900">{r.subVendor}</p>
+          <p className="text-slate-500">{r.siteName}</p>
+        </div>
+      ),
     },
     {
       key: 'expenseCategory',
@@ -138,17 +234,19 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
     <div>
       <PageHeader
         title="Daily Cab Expenses"
-        description="Log and approve daily expenses strictly tagged to an individual cab ID. Approved expenses deduct only from that cab's monthly payable."
-        demoNotice="Cab isolation rule: Every expense belongs to exactly one cab and never mixes with other cabs under the same sub-vendor."
+        description="Log and approve daily expenses strictly tagged to your authorized cabs and permitted operating sites."
+        demoNotice="Cab isolation rule: Every expense belongs to one registered cab and never mixes with other sub-vendors or unauthorized sites."
         actions={
-          <button
-            type="button"
-            onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Log Cab Expense</span>
-          </button>
+          can('daily_expenses', 'create') && permittedCabs.length > 0 ? (
+            <button
+              type="button"
+              onClick={openLogModal}
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Log Cab Expense</span>
+            </button>
+          ) : undefined
         }
       />
 
@@ -176,7 +274,7 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
           </select>
         }
         extraRowActions={(row) =>
-          row.approvalStatus === 'Pending' ? (
+          row.approvalStatus === 'Pending' && can('daily_expenses', 'approve') ? (
             <>
               <button
                 type="button"
@@ -200,7 +298,11 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
           ) : null
         }
         onView={(r) => setViewing(r)}
-        onDelete={(r) => setConfirmAction({ expense: r, action: 'Delete' })}
+        onDelete={
+          can('daily_expenses', 'delete')
+            ? (r) => setConfirmAction({ expense: r, action: 'Delete' })
+            : undefined
+        }
       />
 
       <Modal open={Boolean(viewing)} title="Cab Expense Detail" onClose={() => setViewing(null)}>
@@ -211,8 +313,10 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
               <dd className="font-mono font-semibold">{viewing.cabNumber}</dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">Sub-Vendor</dt>
-              <dd>{viewing.subVendor}</dd>
+              <dt className="text-xs text-slate-500">Sub-Vendor · Site</dt>
+              <dd>
+                {viewing.subVendor} · {viewing.siteName}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-slate-500">Expense Date</dt>
@@ -241,7 +345,7 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
       <Modal
         open={modalOpen}
         title="Log Daily Cab Expense"
-        subtitle="Expense is permanently linked to the selected cab number"
+        subtitle="Only cabs registered to your account and permitted sites are eligible"
         onClose={() => setModalOpen(false)}
       >
         <div className="space-y-4">
@@ -256,15 +360,29 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Cab Number *</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Permitted Cab *</label>
               <select
-                value={form.cabNumber}
+                value={effectiveCabNumber}
                 onChange={(e) => setForm({ ...form, cabNumber: e.target.value })}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
               >
-                {DEMO_CABS.map((c) => (
+                {permittedCabs.map((c) => (
                   <option key={c.id} value={c.cabNumber}>
                     {c.cabNumber} ({c.ownerName})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Operating Site *</label>
+              <select
+                value={effectiveSiteName}
+                onChange={(e) => setForm({ ...form, siteName: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              >
+                {cabPermittedSites.map((site) => (
+                  <option key={site} value={site}>
+                    {site}
                   </option>
                 ))}
               </select>
@@ -289,7 +407,7 @@ export function DailyCabExpensesPage({ onToast }: DailyCabExpensesPageProps) {
                 <option value="Other">Other</option>
               </select>
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-700 mb-1">Amount (INR ₹) *</label>
               <input
                 type="number"

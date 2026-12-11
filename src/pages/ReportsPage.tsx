@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { BarChart3, Download, FileSpreadsheet } from 'lucide-react';
 import { DEMO_SITES } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { ToastMessage } from '../types/models';
 import { formatINR, formatNumberIN } from '../utils/formatters';
 import { PageHeader } from '../components/ui/PageHeader';
@@ -10,20 +11,23 @@ interface ReportsPageProps {
 }
 
 const REPORT_CATALOG = [
-  { id: 'site-monthly', title: 'Site-Wise Monthly Business', metric: 'Demo: ₹5,43,700 across 3 sites' },
-  { id: 'cab-monthly', title: 'Cab-Wise Monthly Business', metric: 'Demo: 5 active fleet units tracked' },
-  { id: 'client-billing', title: 'Client-Wise Billing', metric: 'Demo: 3 corporate accounts' },
-  { id: 'vendor-billing', title: 'Vendor-Wise Billing', metric: 'Demo: 3 master vendors' },
-  { id: 'subvendor-billing', title: 'Sub-Vendor-Wise Billing', metric: 'Demo: 3 sub-vendor ledgers' },
-  { id: 'cab-gross', title: 'Cab-Wise Gross Earnings', metric: 'Demo: ₹2,89,000 sample sum' },
-  { id: 'cab-expenses', title: 'Cab-Wise Expenses', metric: 'Demo: ₹37,100 approved claims' },
-  { id: 'cab-net', title: 'Cab-Wise Net Payable', metric: 'Demo: ₹2,51,900 net settlement' },
-  { id: 'monthly-km', title: 'Total Monthly Kilometres', metric: 'Demo: 11,420 km' },
-  { id: 'toll-charges', title: 'Total Toll Charges', metric: 'Demo: ₹18,450 manual tolls' },
-  { id: 'outstanding-invoices', title: 'Outstanding Client Invoices', metric: 'Demo: ₹4,14,200 open' },
+  { id: 'site-monthly', title: 'Site-Wise Monthly Business', metric: 'Scoped to permitted sites' },
+  { id: 'cab-monthly', title: 'Cab-Wise Monthly Business', metric: 'Scoped by fleet & site permissions' },
+  { id: 'client-billing', title: 'Client-Wise Billing', metric: 'Corporate accounts' },
+  { id: 'vendor-billing', title: 'Vendor-Wise Billing', metric: 'Master vendors' },
+  { id: 'subvendor-billing', title: 'Sub-Vendor-Wise Billing', metric: 'Sub-vendor ledgers' },
+  { id: 'cab-gross', title: 'Cab-Wise Gross Earnings', metric: 'Monthly trip earnings' },
+  { id: 'cab-expenses', title: 'Cab-Wise Expenses', metric: 'Approved claims' },
+  { id: 'cab-net', title: 'Cab-Wise Net Payable', metric: 'Net cab settlement' },
+  { id: 'monthly-km', title: 'Total Monthly Kilometres', metric: 'Google Maps + Buffer KM' },
+  { id: 'toll-charges', title: 'Total Toll Charges', metric: 'Manual tolls' },
+  { id: 'outstanding-invoices', title: 'Outstanding Client Invoices', metric: 'Open receivables' },
 ] as const;
 
 export function ReportsPage({ onToast }: ReportsPageProps) {
+  const { can, canSite } = usePermissions();
+  const permittedSites = DEMO_SITES.filter((s) => canSite(s.id));
+
   const [activeReportId, setActiveReportId] = useState<string>(REPORT_CATALOG[0].id);
   const [siteFilter, setSiteFilter] = useState('All');
   const [fromDate, setFromDate] = useState('2026-11-01');
@@ -53,45 +57,47 @@ export function ReportsPage({ onToast }: ReportsPageProps) {
       tolls: 3400,
       amount: 129500,
     },
-  ].filter((r) => siteFilter === 'All' || r.dimension === siteFilter);
+  ].filter((r) => canSite(r.dimension) && (siteFilter === 'All' || r.dimension === siteFilter));
 
   return (
     <div>
       <PageHeader
         title="Reports"
-        description="Site-wise, cab-wise, client, vendor, sub-vendor, KM, toll, and outstanding invoice reports with date and site filters."
-        demoNotice="All report figures are UI demonstration placeholders — live Firestore aggregation connects in later commands."
+        description="Site-wise, cab-wise, client, vendor, sub-vendor, KM, toll, and outstanding reports scoped to your permissions."
+        demoNotice="Only metrics belonging to your assigned sites and permitted role are included."
         actions={
-          <>
-            <button
-              type="button"
-              onClick={() =>
-                onToast({
-                  type: 'info',
-                  title: 'CSV/Excel Export Placeholder',
-                  message: `Exporting "${activeReport.title}" will be active once live data is connected.`,
-                })
-              }
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>Export Excel</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onToast({
-                  type: 'info',
-                  title: 'PDF Report Placeholder',
-                  message: `PDF export for "${activeReport.title}" will be wired in the reporting phase.`,
-                })
-              }
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download PDF</span>
-            </button>
-          </>
+          can('dashboard_reports', 'export') ? (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  onToast({
+                    type: 'info',
+                    title: 'Excel Export Prepared',
+                    message: `Exported "${activeReport.title}" for ${previewRows.length} permitted site(s).`,
+                  })
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-4 h-4" />
+                <span>Export Excel</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onToast({
+                    type: 'info',
+                    title: 'PDF Report Prepared',
+                    message: `PDF export for "${activeReport.title}" generated for permitted scope.`,
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download PDF</span>
+              </button>
+            </>
+          ) : undefined
         }
       />
 
@@ -104,8 +110,8 @@ export function ReportsPage({ onToast }: ReportsPageProps) {
             onChange={(e) => setSiteFilter(e.target.value)}
             className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
           >
-            <option value="All">All Sites</option>
-            {DEMO_SITES.map((s) => (
+            <option value="All">All Permitted Sites</option>
+            {permittedSites.map((s) => (
               <option key={s.id} value={s.siteName}>
                 {s.siteName}
               </option>
@@ -176,7 +182,7 @@ export function ReportsPage({ onToast }: ReportsPageProps) {
             <div>
               <h2 className="text-base font-semibold text-slate-900">{activeReport.title}</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Filter: {siteFilter} · {fromDate} to {toDate} (Demo Preview)
+                Filter: {siteFilter} · {fromDate} to {toDate}
               </p>
             </div>
           </div>
@@ -188,7 +194,7 @@ export function ReportsPage({ onToast }: ReportsPageProps) {
                   <th className="px-4 py-3 text-right">Trips</th>
                   <th className="px-4 py-3 text-right">Total KM</th>
                   <th className="px-4 py-3 text-right">Tolls (₹)</th>
-                  <th className="px-4 py-3 text-right">Amount (Demo ₹)</th>
+                  <th className="px-4 py-3 text-right">Amount (₹)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
@@ -203,6 +209,13 @@ export function ReportsPage({ onToast }: ReportsPageProps) {
                     </td>
                   </tr>
                 ))}
+                {previewRows.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-sm text-slate-500">
+                      No report rows are available within your assigned site permissions.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

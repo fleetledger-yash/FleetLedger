@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { FileDown, Plus } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
-import { DEMO_SITES } from '../data/demoData';
+import { DEMO_SITES, DEMO_SUB_VENDORS } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { SubVendorBillRecord, ToastMessage } from '../types/models';
 import { formatINR } from '../utils/formatters';
 import { PrepareInvoiceModal } from '../components/billing/PrepareInvoiceModal';
@@ -17,14 +18,29 @@ interface SubVendorBillsPageProps {
 
 export function SubVendorBillsPage({ onToast }: SubVendorBillsPageProps) {
   const { subVendorBills: bills, setSubVendorBills: setBills } = useBillingData();
+  const { can, canSite, filterByScope } = usePermissions();
   const [siteFilter, setSiteFilter] = useState('All');
   const [prepareOpen, setPrepareOpen] = useState(false);
   const [viewing, setViewing] = useState<SubVendorBillRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SubVendorBillRecord | null>(null);
 
-  const filtered = siteFilter === 'All' ? bills : bills.filter((b) => b.siteName === siteFilter);
+  const scopedBills = filterByScope('vendor_bills', bills, (b) => {
+    const sub = DEMO_SUB_VENDORS.find((sv) => sv.subVendorName === b.subVendorName);
+    return {
+      siteIdOrName: b.siteName,
+      vendorIdOrName: sub?.parentVendorName ?? null,
+      subVendorIdOrName: b.subVendorName,
+    };
+  });
+
+  const filtered =
+    siteFilter === 'All' ? scopedBills : scopedBills.filter((b) => b.siteName === siteFilter);
 
   const handleExportStatements = () => {
+    if (!can('vendor_bills', 'export')) {
+      onToast({ type: 'error', title: 'Export permission denied' });
+      return;
+    }
     const header = [
       'Bill Ref',
       'Sub-Vendor',
@@ -120,26 +136,30 @@ export function SubVendorBillsPage({ onToast }: SubVendorBillsPageProps) {
     <div>
       <PageHeader
         title="Sub-Vendor Bills"
-        description="Track and generate sub-vendor gross trip earnings using Sub-Vendor slab rates per site."
-        demoNotice="Generate bills directly from configured Sub-Vendor Rates or view statements synced from Billing & Invoices."
+        description="Track and view vendor/sub-vendor gross trip earnings scoped strictly by site and partner account."
+        demoNotice="Vendor and Sub-Vendor users view only statements linked to their own account and permitted sites."
         actions={
           <>
-            <button
-              type="button"
-              onClick={handleExportStatements}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap transition-colors"
-            >
-              <FileDown className="w-4 h-4" />
-              <span>Export Statements</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrepareOpen(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap transition-colors shadow-xs"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Generate Sub-Vendor Bill</span>
-            </button>
+            {can('vendor_bills', 'export') && (
+              <button
+                type="button"
+                onClick={handleExportStatements}
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap transition-colors"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>Export Statements</span>
+              </button>
+            )}
+            {can('vendor_bills', 'create') && (
+              <button
+                type="button"
+                onClick={() => setPrepareOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md whitespace-nowrap transition-colors shadow-xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Generate Sub-Vendor Bill</span>
+              </button>
+            )}
           </>
         }
       />
@@ -158,8 +178,8 @@ export function SubVendorBillsPage({ onToast }: SubVendorBillsPageProps) {
             onChange={(e) => setSiteFilter(e.target.value)}
             className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
           >
-            <option value="All">All Sites</option>
-            {DEMO_SITES.map((s) => (
+            <option value="All">All Permitted Sites</option>
+            {DEMO_SITES.filter((s) => canSite(s.id)).map((s) => (
               <option key={s.id} value={s.siteName}>
                 {s.siteName}
               </option>
@@ -167,7 +187,7 @@ export function SubVendorBillsPage({ onToast }: SubVendorBillsPageProps) {
           </select>
         }
         onView={(r) => setViewing(r)}
-        onDelete={(r) => setDeleteTarget(r)}
+        onDelete={can('vendor_bills', 'delete') ? (r) => setDeleteTarget(r) : undefined}
       />
 
       <PrepareInvoiceModal
@@ -232,6 +252,15 @@ export function SubVendorBillsPage({ onToast }: SubVendorBillsPageProps) {
                   </span>
                 </div>
                 <div className="px-3.5 py-2 flex justify-between">
+                  <span className="text-slate-600">
+                    Guard Route ({viewing.breakdown.guardRouteCount ?? 0} trips ×{' '}
+                    {formatINR(viewing.breakdown.appliedGuardRouteAmount ?? 0)})
+                  </span>
+                  <span className="tabular-nums font-medium">
+                    {formatINR(viewing.breakdown.guardRouteCharge ?? 0)}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2 flex justify-between">
                   <span className="text-slate-600">Toll Charges</span>
                   <span className="tabular-nums font-medium">
                     {formatINR(viewing.breakdown.tollCharges)}
@@ -256,7 +285,7 @@ export function SubVendorBillsPage({ onToast }: SubVendorBillsPageProps) {
         confirmLabel="Remove"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) {
+          if (deleteTarget && can('vendor_bills', 'delete')) {
             setBills((prev) => prev.filter((b) => b.id !== deleteTarget.id));
             onToast({ type: 'info', title: 'Sub-Vendor bill entry removed' });
           }

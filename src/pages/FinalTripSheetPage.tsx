@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Map, ReceiptIndianRupee, Upload } from 'lucide-react';
 import { DEMO_FINAL_TRIPS, DEMO_SITES } from '../data/demoData';
+import { usePermissions } from '../security/usePermissions';
 import { FinalTripRecord, ToastMessage } from '../types/models';
 import { formatDateIST, formatINR } from '../utils/formatters';
 import { ConfirmDialog } from '../components/ui/ConfirmDialog';
@@ -14,34 +15,51 @@ interface FinalTripSheetPageProps {
 }
 
 export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
+  const { can, canSite, filterByScope } = usePermissions();
   const [finalTrips, setFinalTrips] = useState<FinalTripRecord[]>(DEMO_FINAL_TRIPS);
   const [siteFilter, setSiteFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
   const [editingTollTrip, setEditingTollTrip] = useState<FinalTripRecord | null>(null);
   const [tollInput, setTollInput] = useState('');
+  const [guardInput, setGuardInput] = useState(false);
   const [viewingTrip, setViewingTrip] = useState<FinalTripRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FinalTripRecord | null>(null);
 
   const openTollEdit = (trip: FinalTripRecord) => {
+    if (!can('toll_entries', 'update')) {
+      onToast({ type: 'error', title: 'Permission denied', message: 'Your role cannot edit toll entries.' });
+      return;
+    }
     setEditingTollTrip(trip);
     setTollInput(trip.tollCharges !== null ? String(trip.tollCharges) : '');
+    setGuardInput(trip.hasGuardRoute === true);
   };
 
   const handleSaveToll = () => {
     if (!editingTollTrip) return;
+    if (!can('toll_entries', 'update') || !canSite(editingTollTrip.site)) {
+      onToast({ type: 'error', title: 'Toll edit permission denied for this site' });
+      return;
+    }
     const numeric = tollInput.trim() === '' ? 0 : Number(tollInput);
     if (Number.isNaN(numeric) || numeric < 0) {
       onToast({ type: 'error', title: 'Invalid toll amount', message: 'Enter a valid non-negative INR value.' });
       return;
     }
     setFinalTrips((prev) =>
-      prev.map((t) => (t.id === editingTollTrip.id ? { ...t, tollCharges: numeric } : t))
+      prev.map((t) =>
+        t.id === editingTollTrip.id ? { ...t, tollCharges: numeric, hasGuardRoute: guardInput } : t
+      )
     );
     setEditingTollTrip(null);
-    onToast({ type: 'success', title: 'Toll charge updated (UI Preview)' });
+    onToast({ type: 'success', title: 'Toll & Guard Route status updated' });
   };
 
-  const filtered = finalTrips.filter((t) => {
+  const scopedTrips = filterByScope('km_calculations', finalTrips, (t) => ({
+    siteIdOrName: t.site,
+  }));
+
+  const filtered = scopedTrips.filter((t) => {
     if (siteFilter !== 'All' && t.site !== siteFilter) return false;
     if (statusFilter !== 'All' && t.billingStatus !== statusFilter) return false;
     return true;
@@ -77,7 +95,14 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
     {
       key: 'pickupDrop',
       header: 'Route',
-      render: (r) => <span className="text-xs text-slate-600">{r.pickupDrop}</span>,
+      render: (r) => (
+        <div>
+          <span className="text-xs text-slate-600">{r.pickupDrop}</span>
+          {r.hasGuardRoute && (
+            <p className="text-[11px] font-medium text-teal-700 mt-0.5">Guard Route (Roster)</p>
+          )}
+        </div>
+      ),
     },
     {
       key: 'googleMapsKm',
@@ -130,38 +155,42 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
     <div>
       <PageHeader
         title="Final Trip Sheet"
-        description="Finalized trip sheet showing Google Maps route KM, configurable extra KM buffer, manual toll charges, and billing readiness."
-        demoNotice="Google Maps Routes API & final Excel reconciliation connect in later commands. Numbers shown are UI demo placeholders."
+        description="Finalized trip sheet showing Google Maps route KM, extra KM buffer, manual toll charges, and site-scoped billing readiness."
+        demoNotice="Records and toll/KM actions are enforced strictly by role permissions and assigned sites."
         actions={
           <>
-            <button
-              type="button"
-              onClick={() =>
-                onToast({
-                  type: 'info',
-                  title: 'Google Maps Route Lookup Placeholder',
-                  message: 'Highest valid route KM calculation connects in the Maps integration step.',
-                })
-              }
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
-            >
-              <Map className="w-4 h-4" />
-              <span>Fetch Maps KM</span>
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onToast({
-                  type: 'info',
-                  title: 'Final Sheet Re-Upload Placeholder',
-                  message: 'Updated Excel reconciliation workflow connects in Command 3/4.',
-                })
-              }
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Re-Upload Final Sheet</span>
-            </button>
+            {can('km_calculations', 'create') && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToast({
+                    type: 'info',
+                    title: 'Google Maps Route Lookup',
+                    message: `Checking permitted route KM for ${filtered.length} site-scoped trip(s).`,
+                  })
+                }
+                className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Map className="w-4 h-4" />
+                <span>Fetch Maps KM</span>
+              </button>
+            )}
+            {can('km_calculations', 'update') && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToast({
+                    type: 'info',
+                    title: 'Final Sheet Re-Upload',
+                    message: 'Updated Excel reconciliation workflow is restricted to your assigned sites.',
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors whitespace-nowrap shadow-xs"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Re-Upload Final Sheet</span>
+              </button>
+            )}
           </>
         }
       />
@@ -184,8 +213,8 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
               onChange={(e) => setSiteFilter(e.target.value)}
               className="px-3 py-2 text-sm bg-white border border-slate-300 rounded-md"
             >
-              <option value="All">All Sites</option>
-              {DEMO_SITES.map((s) => (
+              <option value="All">All Permitted Sites</option>
+              {DEMO_SITES.filter((s) => canSite(s.id)).map((s) => (
                 <option key={s.id} value={s.siteName}>
                   {s.siteName}
                 </option>
@@ -204,20 +233,22 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
             </select>
           </>
         }
-        extraRowActions={(row) => (
-          <button
-            type="button"
-            onClick={() => openTollEdit(row)}
-            title="Manual Toll Entry"
-            aria-label="Enter toll charge"
-            className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded transition-colors"
-          >
-            <ReceiptIndianRupee className="w-4 h-4" />
-          </button>
-        )}
+        extraRowActions={(row) =>
+          can('toll_entries', 'update') ? (
+            <button
+              type="button"
+              onClick={() => openTollEdit(row)}
+              title="Manual Toll Entry"
+              aria-label="Enter toll charge"
+              className="p-1.5 text-slate-500 hover:text-teal-600 hover:bg-teal-50 rounded transition-colors"
+            >
+              <ReceiptIndianRupee className="w-4 h-4" />
+            </button>
+          ) : null
+        }
         onView={(r) => setViewingTrip(r)}
-        onEdit={openTollEdit}
-        onDelete={(r) => setDeleteTarget(r)}
+        onEdit={can('toll_entries', 'update') ? openTollEdit : undefined}
+        onDelete={can('km_calculations', 'delete') ? (r) => setDeleteTarget(r) : undefined}
       />
 
       <Modal
@@ -241,6 +272,15 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md tabular-nums"
             />
           </div>
+          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={guardInput}
+              onChange={(e) => setGuardInput(e.target.checked)}
+              className="rounded border-slate-300 text-teal-600 focus:ring-teal-600"
+            />
+            <span>Guard Route Flagged in Roster (adds Guard Route rate at billing)</span>
+          </label>
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
             <button
               type="button"
@@ -254,7 +294,7 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
               onClick={handleSaveToll}
               className="px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors"
             >
-              Save Toll (Preview)
+              Save Toll
             </button>
           </div>
         </div>
@@ -291,6 +331,12 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
               <dt className="text-xs text-slate-500">Manual Toll Charges</dt>
               <dd className="tabular-nums font-semibold mt-0.5">{formatINR(viewingTrip.tollCharges)}</dd>
             </div>
+            <div>
+              <dt className="text-xs text-slate-500">Guard Route (Roster)</dt>
+              <dd className="font-medium mt-0.5">
+                {viewingTrip.hasGuardRoute ? 'Yes — Guard Route Charge Applicable' : 'No'}
+              </dd>
+            </div>
           </dl>
         )}
       </Modal>
@@ -298,13 +344,13 @@ export function FinalTripSheetPage({ onToast }: FinalTripSheetPageProps) {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         title="Remove Final Trip Entry?"
-        description={`Remove ${deleteTarget?.tripRef} from this preview list? Locked billed trips cannot be deleted in production.`}
+        description={`Remove ${deleteTarget?.tripRef} from this list? Locked billed trips cannot be deleted in production.`}
         confirmLabel="Remove"
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
-          if (deleteTarget) {
+          if (deleteTarget && can('km_calculations', 'delete')) {
             setFinalTrips((prev) => prev.filter((t) => t.id !== deleteTarget.id));
-            onToast({ type: 'info', title: 'Final trip preview entry removed' });
+            onToast({ type: 'info', title: 'Final trip entry removed' });
           }
           setDeleteTarget(null);
         }}

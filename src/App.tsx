@@ -52,6 +52,7 @@ function AppContent() {
   const [authView, setAuthView] = useState<'login' | 'forgot-password'>(initialRoute.authView);
   const [activePage, setActivePage] = useState<NavPageId>(initialRoute.pageId);
   const [intendedPage, setIntendedPage] = useState<NavPageId>(initialRoute.pageId);
+  const [focusedCabId, setFocusedCabId] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -106,9 +107,17 @@ function AppContent() {
   }, [authStatus]);
 
   const handleSelectPage = useCallback((page: NavPageId) => {
+    setFocusedCabId(null);
     setActivePage(page);
     setIntendedPage(page);
     window.location.hash = `#/${page}`;
+  }, []);
+
+  const handleOpenCabProfile = useCallback((cabIdOrReg: string) => {
+    setFocusedCabId(cabIdOrReg);
+    setActivePage('cab-management');
+    setIntendedPage('cab-management');
+    window.location.hash = '#/cab-management';
   }, []);
 
   const handleMarkAllRead = () => {
@@ -131,7 +140,34 @@ function AppContent() {
     }
   };
 
+  const activeNavConfig = NAVIGATION_ITEMS.find((i) => i.id === activePage);
+  const canVisitActivePage = Boolean(
+    userProfile &&
+      userProfile.active &&
+      activeNavConfig &&
+      activeNavConfig.allowedRoles.includes(userProfile.role)
+  );
+
   const renderPage = () => {
+    if (!canVisitActivePage) {
+      return (
+        <div className="bg-white border border-slate-200 rounded-lg p-8 max-w-xl mx-auto mt-8 text-center">
+          <h2 className="text-lg font-semibold text-slate-900">Access Denied (403)</h2>
+          <p className="text-sm text-slate-600 mt-2">
+            Your assigned role (<strong>{userProfile?.role}</strong>) does not have permission to
+            access <strong>{activeNavConfig?.label ?? activePage}</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={() => handleSelectPage('dashboard')}
+            className="mt-5 px-4 py-2 text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 rounded-md transition-colors"
+          >
+            Return to Dashboard
+          </button>
+        </div>
+      );
+    }
+
     switch (activePage) {
       case 'dashboard':
         return <DashboardPage onNavigate={handleSelectPage} />;
@@ -144,11 +180,17 @@ function AppContent() {
       case 'client-management':
         return <ClientManagementPage onToast={pushToast} />;
       case 'vendor-management':
-        return <VendorManagementPage onToast={pushToast} />;
+        return <VendorManagementPage onToast={pushToast} onOpenCabProfile={handleOpenCabProfile} />;
       case 'sub-vendor-management':
-        return <SubVendorManagementPage onToast={pushToast} />;
+        return <SubVendorManagementPage onToast={pushToast} onOpenCabProfile={handleOpenCabProfile} />;
       case 'cab-management':
-        return <CabManagementPage onToast={pushToast} />;
+        return (
+          <CabManagementPage
+            onToast={pushToast}
+            initialCabId={focusedCabId}
+            onClearInitialCab={() => setFocusedCabId(null)}
+          />
+        );
       case 'site-management':
         return <SiteManagementPage onToast={pushToast} />;
       case 'site-rate-slabs':
